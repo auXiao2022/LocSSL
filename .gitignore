@@ -35,7 +35,8 @@ ENV/
 .ipynb_checkpoints/
 
 # --- LocSSL artifacts (released separately) ---
-datasets/
+datasets/*
+!datasets/README.md
 checkpoints/
 runs/
 results/
