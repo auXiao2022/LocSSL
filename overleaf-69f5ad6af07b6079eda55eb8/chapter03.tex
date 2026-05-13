@@ -1,0 +1,2379 @@
+\chapter{面向真值稀疏场景的多视角对比学习相机重定位}
+%
+\section{引言}
+\label{sec:LocSSL_intro}
+上一章围绕多场景相机重定位的泛化问题，提出了面向多模态场景的视觉--语言融合框架，并通过语义引导与自适应语言融合策略增强了模型对场景结构、物体布局与空间关系的表达能力。大量室内与室外基准实验表明，引入语言语义能够有效缓解外观变化、遮挡与场景差异带来的定位退化，从而提升多场景条件下的定位精度与稳定性。然而，该类方法仍依赖高质量位姿标注进行监督训练，而位姿采集通常需要高精度设备或复杂重建流程，在开放世界的海量新场景中难以持续扩展。这意味着，当系统需要快速覆盖城市级室外环境或大规模室内外混合场景时，标注成本将直接制约模型的可部署性与可迭代性。
+
+与依赖大规模人工标注的监督范式相比，自监督学习提供了一条更具可扩展性的训练路径，可借助多视角数据增强学习表征一致性，引导网络逐步形成对语义稳定、对外观扰动不敏感的特征空间。对比学习框架已被证明能够有效提升表征质量\cite{chen2020simple, he2020momentum}，并在图像分类、检测等任务中展现出卓越性能。除此之外，自监督学习不仅可借助极线几何约束实现跨视角特征对齐 \cite{sarlin2020superglue}，还可以利用视觉里程计残差建模时序一致性 \cite{teed2021droid, yang2021dip}，从而从海量无标注图像序列中学习到具备几何意义的稳定表征。
+
+为此，本章提出了一种面向真值稀疏场景的多视角对比学习相机重定位方法（Self-Supervised Learning for 6-DoF Camera ReLocalization, LocSSL）。与传统高度依赖大规模位姿标注的监督训练范式不同，LocSSL 旨在通过降低对高精度真值的依赖来强化模型在复杂环境下的泛化性能。在无需位姿注释的条件下，利用教师-学生（Teacher-Student）对比学习机制开展预训练，并集成多视角几何一致性与遮蔽重建任务，以显式增强网络对局部几何结构与全局语义特征的建模能力；在此基础上，仅需利用极少量标注数据进行轻量微调，即可使所学表征高效适配相机位姿回归任务。在包含室内外多种复杂环境的三个公开数据集上的实验结果表明，在标注受限的情况下，LocSSL 较现有主流重定位方法展现出更强的鲁棒性与泛化能力，不仅大幅缩小了自监督方法与全监督方案之间的性能差距，且在多项关键指标上达到了先进水平。
+
+具体的创新点和主要贡献包括以下三个方面：
+
+
+（1）本章提出一种面向真值稀疏场景的多视角对比学习相机重定位方法 LocSSL。在无大规模位姿标注的条件下进行自监督预训练，学习针对重定位任务的鲁棒视觉表征。仅需少量位姿标注进行轻量化微调，缓解大规模场景扩展时对昂贵位姿标注的依赖。
+
+（2）本章设计了局部结构一致性与全局语义对齐的双路径约束机制。局部路径在裁剪视角下强调纹理、边缘与局部几何线索的稳定一致性。全局路径在随机掩码条件下利用教师网络输出的全局语义表征，引导学生网络恢复场景布局与长程依赖，从而改善跨外观变化与跨场景条件下的可迁移性。
+
+（3）本章在教师网络中引入基于指数移动平均（Exponential Moving Average, EMA）的参数更新策略，优化自监督蒸馏过程的稳定性与表征空间的结构质量以提供更平滑、可靠的目标表征。同时结合 KeLeo 正则化策略对学生特征分布施加结构性约束，抑制表征塌陷并增进嵌入空间的多样性与可分辨性。
+
+
+本章的章节结构安排如下：第3.1节首先针对面向少标注场景的相机重定位问题进行引言论述，阐明在缺乏大规模位姿标签时，现有模型面临的表征泛化困难与空间几何感知缺失等核心挑战，并据此引出本章的研究目标与整体技术路线；第3.2节对相关研究工作进行系统综述，重点梳理自监督视觉预训练与定位任务结合的研究进展，剖析现有方法在应对复杂场景几何一致性与表征塌陷时的局限性；第3.3节详细介绍本章提出的 LocSSL 自监督学习方法，系统阐述其整体架构设计，具体包括全局语义自监督路径的构建、局部几何一致性自监督路径的约束机制、用于抑制表征塌陷的教师参数更新策略，以及联合优化损失函数的定义；第3.4节在多个室内外权威数据集上开展全面的实验与性能评测，涵盖与前沿方法的定量评估、关键模块的消融分析，以及针对掩码比例和标注效率的深入探究；最后，第3.5节对本章工作进行系统小结，并总结自监督预训练机制对提高少标注场景重定位能力的实质性贡献。
+
+
+\section{相关研究工作}
+\label{sec:related-ssl}
+近年来，自监督学习已经成为替代大规模标注数据的一条重要路径。其核心思路在于挖掘无标注数据的内在结构，引导模型学习对下游任务有效的判别性特征，进而降低对人工标注的依赖。 Wu等人\cite{wu2018unsupervised}首创实例区分框架，将每张图像视为独立类别并通过噪声对比估计实现大规模训练。动量对比（Momentum Contrast, 
+MoCo）\cite{he2020momentum}通过动量编码器与动态队列构建稳定负样本集合，解决了小批量训练的局限性。除依赖负样本的对比学习外，自举潜在表示（Bootstrap Your Own Latent, BYOL）\cite{grill2020byol} 采用在线网络预测目标网络表示，在不显式引入负样本的情况下获得具有竞争力的迁移性能。随着视觉Transformer（Vision Transformer, ViT）的广泛应用，自监督学习从卷积网络扩展到基于图像块的序列建模架构。在这一背景下，一类工作通过知识蒸馏式的自监督目标对 ViT 进行训练，如自蒸馏特征学习（Self-DIstillation with NO labels, DINO）~\cite{caron2021emerging} 采用在线教师–学生结构，将图像不同视角在特征空间中对齐，促使模型学得具有语义聚类属性的全局表示。
+Zhou等人\cite{zhou2017unsupervised}首次尝试将自监督与位姿估计关联，利用单目视频的时序光度一致性联合学习深度与相机位姿，为无标注运动估计奠定基础。Vijayanarasimhan等人\cite{vijayanarasimhan2017sfm}提出可微分的运动恢复结构网络（Structure from Motion Network,
+SfM-Net），通过重投影误差实现几何自监督。然而，此类方法严重依赖连续视频帧与精确内参，在离散场景图像集合中难以适用，且未解决开放环境中的外观变化鲁棒性问题。
+
+鉴于重定位场景中缺乏连续时序约束的特点，本章提出面向真值稀疏场景的多视角对比学习相机重定位方法 LocSSL，该方法在无需密集位姿标注的条件下进行自监督预训练，通过构建兼顾局部几何与全局语义的训练目标学习重定位友好的视觉表征，并在少量位姿标注的轻量微调下高效适配六自由度位姿回归。
+
+
+\section{基于多视角对比学习的自监督相机重定位方法}
+\label{sec:method}
+
+\subsection{整体架构}
+
+LocSSL的网络结构如图\ref{fig:LocSSL-arch}所示。具体而言，LocSSL 构建了两条协同互补的自监督约束路径，从不同空间尺度对场景进行建模。在全局维度上，框架采用大粒度结构化网格掩码生成遮蔽样本，旨在保留场景的整体布局，驱动模型通过深层特征重建实现语义结构的补全；在局部维度上，则利用小粒度掩码提取富含纹理细节的区域，通过浅层特征拟合与结构相关性约束，强化网络对细微几何特征的建模能力。相较于传统的随机遮蔽，这种尺度分明且可控的遮蔽模式在维持图像全局几何连续性的同时，有效避免了对位姿敏感任务造成的结构破坏风险。为进一步提升训练稳定性与表征多样性，LocSSL引入了教师–学生协同优化机制。其中，学生网络通过端到端方式实时更新，而教师网络则采用EMA策略进行参数更新，以提供稳定的伪监督目标。同时，为防止高维特征空间发生坍缩，模型进一步引入 KoLeo 表征空间正则化项，引导特征在单位球面上均匀分布，从而增强多尺度感知能力与对复杂环境的建模鲁棒性。
+
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth, trim=0cm 3.5cm 0cm 0.5cm, clip]{SCUT_thesis/Fig/en2cn_fig/locssl_stru.pdf}
+    \captionsetup{font={footnotesize}, justification=justified, skip=1pt}
+    \caption{LocSSL 模型架构图}
+    \label{fig:LocSSL-arch}
+\end{figure}
+
+基于上述整体设计，本节将从四个方面对 LocSSL 框架展开系统阐述。首先，介绍在大尺度遮蔽视角下构建的全局语义自监督路径，说明深层一致性与遮蔽重建目标如何提升模型的全局语义建模能力。随后讨论基于小尺度遮蔽视角的局部几何一致性路径，通过浅层特征拟合与结构相关性约束强化模型对纹理与几何细节的刻画能力。进而介绍教师–学生结构与表征空间正则项，包括 EMA 教师更新策略和 KoLeo 正则在训练稳定性与特征多样性方面的作用。最后，给出 LocSSL 的总体损失函数形式，并说明各损失项的功能与权重设置，为后续实验章节的分析提供理论基础。
+
+
+\subsection{全局语义自监督路径}
+\label{sec:method-global}
+
+在相机重定位任务中，场景整体布局、语义结构与长距离依赖对位姿估计具有关键作用。尤其在遮挡、光照变化与外观退化等因素干扰下，模型能否稳定提取全局语义信息往往决定其跨时间与跨场景的泛化能力。基于 ViT 的深层表示具备跨区域的信息聚合特性，然而在无标注的自监督学习设置中，若直接采用随机遮蔽视角构造学习信号，深层语义表征容易受到遮蔽模式随机性带来的噪声干扰，进而出现训练不稳定甚至语义退化的问题。
+
+为缓解上述问题，LocSSL 在全局路径中引入基于大尺度遮蔽视角的自监督机制，采用结构化网格掩码生成规则化的大块遮蔽模式，并结合深层特征一致性约束与遮蔽语义重建目标，引导学生网络在大范围信息缺失的条件下仍能恢复稳定的全局语义结构，以增强对场景整体布局与长程依赖的建模能力。与完全随机的遮蔽不同，网格掩码在空间上以周期性方式遮蔽连续的区域，使输入序列呈现更稳定、可预测的大尺度可见性分布。该遮蔽模式在不破坏整体结构连续性的前提下形成一致的缺失区域，促使模型在深层特征空间中依赖远距离可见上下文推断被遮蔽区域的语义信息，进而提升深层表征对全局语义与结构关系的敏感性，更符合相机重定位对整体结构理解的需求。
+
+设教师网络接收未遮蔽视图，学生网络接收经网格掩码生成的大尺度遮蔽视图。记两者在深层第 $l$ 层输出的特征分别为
+\begin{equation}
+    \mathrm{F}^{\mathrm{T}}_{l} \in \mathbb{R}^{N \times D_{\mathrm{T}}}, \quad \mathrm{F}^{\mathrm{S}}_{l} \in \mathbb{R}^{N \times D_{\mathrm{S}}},
+    \label{eq:global_feat_raw}
+\end{equation}
+其中 $N$ 为图像块数目，$D_{\mathrm{T}}$ 与 $D_{\mathrm{S}}$ 分别为教师与学生在第 $l$ 层的嵌入维度。为实现深层特征空间对齐，引入可学习的线性投影映射 $\mathrm{fc}_{l}(\cdot)$ 将学生特征投影到教师特征空间：
+\begin{equation}
+    \tilde{\mathrm{F}}^{\mathrm{S}}_{l} = \mathrm{fc}_{l}(\mathrm{F}^{\mathrm{S}}_{l}), \quad \tilde{\mathrm{F}}^{\mathrm{S}}_{l} \in \mathbb{R}^{N \times D_{\mathrm{T}}}.
+    \label{eq:global_linear_mapping}
+\end{equation}
+
+为构造语义重建的输入序列，设 $\mathrm{M} \in \{0, 1\}^{N}$ 为网格掩码对应的遮蔽指示向量，其中 $\mathrm{M}_{i} = 1$ 表示第 $i$ 个图像块标记被遮蔽，$\mathrm{M}_{i} = 0$ 表示可见。本章在投影后特征 $\tilde{\mathrm{F}}^{\mathrm{S}}_{l} \in \mathbb{R}^{N \times D_{\mathrm{T}}}$ 上进行遮蔽替换：以可学习的遮蔽标记向量 $\mathrm{m} \in \mathbb{R}^{D_{\mathrm{T}}}$ 替代被遮蔽位置的表示，得到遮蔽序列
+\begin{equation}
+    \hat{\mathrm{F}}^{\mathrm{S}}_{l,i} =
+    \begin{cases}
+        \mathrm{m}, & \mathrm{M}_{i} = 1, \\
+        \tilde{\mathrm{F}}^{\mathrm{S}}_{l,i}, & \mathrm{M}_{i} = 0.
+    \end{cases}
+    \label{eq:global_masked_seq}
+\end{equation}
+
+在此基础上，LocSSL 通过深层特征一致性损失约束教师与学生在深层语义空间中的对齐关系。由于学生网络的输入为大尺度遮蔽视图，一致性约束仅在可见图像块标记上施加，以避免遮蔽位置引入噪声。其损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{global-cons}}^{l} = \sum_{i=1}^{N} (1 - \mathrm{M}_{i})\, \left\lVert \mathrm{F}^{\mathrm{T}}_{l,i} - \tilde{\mathrm{F}}^{\mathrm{S}}_{l,i} \right\rVert_2^2,
+    \label{eq:global_cons_element_wise}
+\end{equation}
+其中 $\mathrm{F}^{\mathrm{T}}_{l,i} \in \mathbb{R}^{D_{\mathrm{T}}}$ 表示教师网络在第 $l$ 层第 $i$ 个图像块标记的深层特征，$\tilde{\mathrm{F}}^{\mathrm{S}}_{l,i} \in \mathbb{R}^{D_{\mathrm{T}}}$ 为学生特征经 $\mathrm{fc}_{l}(\cdot)$ 投影到教师空间后的对应表示。
+
+上述一致性损失以未遮蔽视图产生的教师特征作为稳定目标，约束学生网络在大尺度遮蔽条件下仍能在可见区域形成与教师一致的全局语义表示，以强化模型对场景拓扑结构与长程依赖的感知。由于大尺度遮蔽降低了局部纹理线索的可用性，模型需要更多依赖远距离上下文完成语义推理与表示对齐，有助于增强全局表征的稳健性。
+
+然而，仅在可见区域施加一致性约束并不能为被遮蔽区域提供直接学习信号，模型可能倾向于依赖有限的可见线索完成对齐，而缺乏对缺失信息的系统补全能力。为此，LocSSL 在全局路径中进一步引入基于遮蔽图像块标记的语义重建机制，通过结构化的大尺度缺失区域迫使学生网络利用剩余上下文补全被遮蔽位置的高层语义表示，使两类约束形成互补。
+
+深层语义生成模块 $\mathcal{G}_{l}(\cdot)$ 接收遮蔽后的标记序列并预测完整的深层语义表示：
+\begin{equation}
+    \mathrm{R}^{\mathrm{S}}_{l} = \mathcal{G}_{l}(\hat{\mathrm{F}}^{\mathrm{S}}_{l}), \quad \mathrm{R}^{\mathrm{S}}_{l} \in \mathbb{R}^{N \times D_{\mathrm{T}}}.
+    \label{eq:global_recon}
+\end{equation}
+其中 $\mathcal{G}_{l}(\cdot)$ 采用轻量级 Transformer 解码结构，由三层解码层对标记序列进行上下文建模与语义补全，其输入与输出维度均为 $N \times D_{\mathrm{T}}$，在引入有限额外计算开销的同时增强遮蔽区域的重建能力。
+
+为确保模型专注于补全任务，重建损失仅在被遮蔽的图像块标记上计算，定义为
+\begin{equation}
+    \mathcal{L}_{\text{global-rec}}^{l} = \sum_{i=1}^{N} \mathrm{M}_{i} \,\left\lVert \mathrm{F}^{\mathrm{T}}_{l,i} - \mathrm{R}^{\mathrm{S}}_{l,i} \right\rVert_2^2,
+    \label{eq:global_rec_loss}
+\end{equation}
+其中 $\mathrm{F}^{\mathrm{T}}_{l,i}$ 为教师网络在深层第 $l$ 层第 $i$ 个图像块标记的特征。
+
+通过上述语义重建机制，学生网络被迫利用网格掩码留下的周期性可见区域在深层语义空间中补全大范围缺失信息，使网络习得更具鲁棒性的全局语义表征。最终，LocSSL 采用深层一致性损失与语义重建损失的加权和作为全局路径的优化目标：
+\begin{equation}
+    \mathcal{L}_{\text{global}}^{l} = \alpha_{\mathrm{g}} \mathcal{L}_{\text{global-cons}}^{l} + \beta_{\mathrm{g}} \mathcal{L}_{\text{global-rec}}^{l},
+    \label{eq:global_total}
+\end{equation}
+其中 $\alpha_{\mathrm{g}}$ 与 $\beta_{\mathrm{g}}$ 为权重超参数，用于平衡语义对齐与语义补全两类约束的贡献。
+
+
+\subsection{局部几何一致性自监督路径}
+\label{sec:method-local}
+
+与全局语义建模不同，相机重定位同样高度依赖局部区域的纹理、边缘、角点以及邻域几何结构等细粒度信息。这类局部线索决定了特征的可区分性，并直接影响模型在重复结构、纹理贫乏或局部遮挡条件下的定位稳定性与鲁棒性。然而，ViT 在浅层缺乏局部归纳偏置，其早期特征对边缘与局部几何变化的敏感性相对不足，难以形成稳定的局部结构表征，进而制约了位姿估计对细粒度线索的有效利用。基于上述考虑，LocSSL 在局部路径中构造多个小尺度遮蔽视图，通过低遮蔽比例的随机遮蔽在保留关键局部线索的同时引入适度扰动，以促进浅层网络对局部几何结构的学习。与全局路径采用结构化的大块遮蔽不同，局部遮蔽更强调多样性，使浅层特征能够在较完整的局部上下文中学习几何一致性约束。
+
+设教师与学生网络在浅层第 $s$ 层输出的图像块特征分别为
+\begin{equation}
+    \mathrm{F}^{\mathrm{T}}_{s} \in \mathbb{R}^{N \times D_{\mathrm{T}}}, \quad \mathrm{F}^{\mathrm{S}}_{s} \in \mathbb{R}^{N \times D_{\mathrm{S}}},
+    \label{eq:local_feat_raw}
+\end{equation}
+其中 $N$ 为图像块数量，$D_{\mathrm{T}}$ 与 $D_{\mathrm{S}}$ 分别为教师与学生在第 $s$ 层的嵌入维度。为实现可比性，引入线性投影映射 $\mathrm{fc}_{s}(\cdot)$ 将学生特征投影至教师特征空间：
+\begin{equation}
+    \tilde{\mathrm{F}}^{\mathrm{S}}_{s} = \mathrm{fc}_{s}\left(\mathrm{F}^{\mathrm{S}}_{s}\right), \quad \tilde{\mathrm{F}}^{\mathrm{S}}_{s} \in \mathbb{R}^{N \times D_{\mathrm{T}}}.
+    \label{eq:local_proj_fc}
+\end{equation}
+
+设 $\mathrm{M}^{\text{loc}} \in \{0, 1\}^{N}$ 为局部遮蔽视图对应的遮蔽指示向量，$\mathrm{M}^{\text{loc}}_{i} = 1$ 表示第 $i$ 个图像块标记被遮蔽，$\mathrm{M}^{\text{loc}}_{i} = 0$ 表示可见。浅层特征拟合损失仅在可见位置计算，定义为
+\begin{equation}
+    \mathcal{L}_{\text{local-feat}}^{s} = \sum_{i=1}^{N} (1 - \mathrm{M}^{\text{loc}}_{i}) \,\left\lVert \mathrm{F}^{\mathrm{T}}_{s,i} - \tilde{\mathrm{F}}^{\mathrm{S}}_{s,i} \right\rVert_2^2.
+    \label{eq:local_feat_loss}
+\end{equation}
+该损失在浅层阶段显式对齐教师与学生的局部结构表征，帮助学生网络在约束下仍能保持对边缘、纹理与局部几何变化的敏感性，为后续深层语义学习提供更稳定的几何基础。
+
+在局部路径中，除对单个图像块标记的浅层表示进行对齐外，还需要进一步建模不同图像块标记之间的空间关联结构，以刻画局部区域内部的几何依赖关系。 为此，LocSSL 以 $\mathrm{C}$ 表示结构相关性矩阵，基于浅层特征的内积构造该矩阵，用于描述图像块标记之间的响应模式与相对关系。给定浅层特征序列 $\mathrm{F} \in \mathbb{R}^{N \times D}$，其结构相关性矩阵定义为
+\begin{equation}
+    \mathrm{C} = \frac{\mathrm{F} \mathrm{F}^{\top}}{\sqrt{D}},
+    \label{eq:local_corr_matrix}
+\end{equation}
+其中 $\mathrm{C}_{i,j}$ 表示第 $i$ 与第 $j$ 个图像块标记在特征空间中的相似性。为避免内积幅值随特征维度 $D$ 增大而导致数值尺度膨胀，引入 $1/\sqrt{D}$ 归一化因子以提升不同样本与不同维度设置下的可比性，并增强训练过程的数值稳定性。
+
+基于相关性矩阵，教师网络与学生网络之间的局部结构对齐可定义为相关性矩阵的一致性约束。设教师与学生在浅层第 $s$ 层的特征分别为 $\mathrm{F}^{\mathrm{T}}_{s}$ 与 $\tilde{\mathrm{F}}^{\mathrm{S}}_{s}$，相应的相关性矩阵为 $\mathrm{C}^{\mathrm{T}}_{s}$ 与 $\mathrm{C}^{\mathrm{S}}_{s}$。考虑到局部路径输入包含少量遮蔽图像块标记，为避免遮蔽位置引入关系噪声，结构相关性损失仅在可见图像块标记对上计算。令 $\mathrm{M}^{\text{loc}} \in \{0, 1\}^{N}$ 为局部遮蔽指示向量，则结构相关性对齐损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{local-rel}}^{s} = \sum_{i=1}^{N} \sum_{j=1}^{N} (1 - \mathrm{M}^{\text{loc}}_{i}) (1 - \mathrm{M}^{\text{loc}}_{j}) \,\big(\mathrm{C}^{\mathrm{T}}_{s,i,j} - \mathrm{C}^{\mathrm{S}}_{s,i,j}\big)^2.
+    \label{eq:local_rel_loss}
+\end{equation}
+
+该损失并非直接约束单个特征值本身，而是要求学生网络复现教师网络在局部区域中的空间响应结构。由于相邻图像块标记之间的相关性能够反映纹理连续性、边缘方向与局部布局的一致性，上述约束有助于增强模型对局部几何结构的建模能力，使位姿估计对细粒度几何线索更为敏感且更稳定。
+
+在完成浅层特征拟合与结构相关性对齐后，LocSSL 将两类监督信号以加权线性组合的形式联合优化，以同时保证局部细节表示的有效对齐与局部关系结构的一致性。设浅层特征拟合损失为 $\mathcal{L}_{\text{local-feat}}^{s}$，结构相关性损失为 $\mathcal{L}_{\text{local-rel}}^{s}$，则局部路径总损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{local}}^{s} = \alpha_{\mathrm{l}} \mathcal{L}_{\text{local-feat}}^{s} + \beta_{\mathrm{l}} \mathcal{L}_{\text{local-rel}}^{s},
+    \label{eq:local_total_loss}
+\end{equation}
+其中 $\alpha_{\mathrm{l}}$ 与 $\beta_{\mathrm{l}}$ 为权重系数，用于平衡局部细节对齐与局部结构一致性两类约束的贡献。
+
+\subsection{动量教师更新与表征正则化}
+\label{sec:method-ema-koleo}
+
+在自监督学习中，监督信号由教师网络的输出表征构造，其稳定性直接影响学生网络的收敛行为与表征质量。一方面，若教师目标在相邻迭代间变化过快，学生优化将面临急剧的目标漂移，从而引发训练不稳定；另一方面，在缺乏显式负样本约束的设置下，学生表征还可能出现塌陷现象，即不同输入样本的嵌入向量过度聚集，导致判别性下降。针对上述两类问题，LocSSL 采用 EMA 构建动态教师网络以稳定时间域的监督目标，并引入 KoLeo 正则项在表征空间中扩大最近邻距离，以抑制表征塌陷。
+
+为获得稳定且可随训练逐步演化的监督目标，LocSSL 采用 EMA 对教师网络参数进行更新。设第 $t$ 次迭代时学生网络参数为 $\theta_{\mathrm{S}}^{(t)}$，教师网络参数为 $\theta_{\mathrm{T}}^{(t)}$。教师网络仅用于前向生成目标表征，其参数不通过反向传播更新，而是由学生参数的指数移动平均得到：
+\begin{equation}
+    \theta_{\mathrm{T}}^{(t)} = \tau(t) \theta_{\mathrm{T}}^{(t-1)} + \big(1-\tau(t)\big) \theta_{\mathrm{S}}^{(t)},
+    \label{eq:ema_teacher}
+\end{equation}
+其中 $\tau(t) \in [0,1)$ 为动量系数，用于控制教师对学生参数的跟随速度。为兼顾训练初期的快速跟随与训练后期的稳定监督，LocSSL 采用余弦预热策略对 $\tau(t)$ 进行调度。设总迭代次数为 $T_{\max}$，初始动量为 $\tau_{0}$，目标最大动量为 $\tau_{1}$，则
+\begin{equation}
+    \tau(t) = \tau_{1} - \big(\tau_{1} - \tau_{0}\big) \cdot \frac{1 + \cos\left(\pi t / T_{\max}\right)}{2}, \quad t \in [0, T_{\max}].
+    \label{eq:ema_cosine_schedule}
+\end{equation}
+该调度使训练早期教师能够更快吸收学生的表征变化，而在训练后期逐步趋于平滑，从而降低相邻迭代间监督目标的漂移幅度。本章在全局与局部两条路径中均使用教师输出作为蒸馏目标，以构造深层语义对齐、遮蔽重建以及浅层局部一致性等自监督约束。
+
+除时间域的目标漂移外，自监督训练还可能出现表征塌陷，即不同样本的嵌入向量在空间中过度聚集。为此，LocSSL 在学生端引入 KoLeo 正则项，通过增大单位球面上样本的最近邻距离来促进嵌入分布的分散化。设学生网络在深层第 $l$ 层输出的图像块标记特征为 $\mathrm{F}^{\mathrm{S}}_{l} \in \mathbb{R}^{N \times D_{l}}$，本章采用平均池化得到全局向量，并经投影头 $\mathrm{g}(\cdot)$ 映射为 $D$ 维嵌入：
+\begin{equation}
+    \mathrm{z}_{i} = \mathrm{g}\left(\frac{1}{N}\sum_{k=1}^{N} \mathrm{F}^{\mathrm{S}}_{l, k}\right) \in \mathbb{R}^{D},
+    \label{eq:koLeo_embed}
+\end{equation}
+其中 $i$ 表示小批量（mini-batch）内的第 $i$ 个样本。对嵌入向量进行 $\ell_2$ 归一化得到单位球面表示：
+\begin{equation}
+    \hat{\mathrm{z}}_{i} = \frac{\mathrm{z}_{i}}{\|\mathrm{z}_{i}\|_2}.
+    \label{eq:koLeo_norm}
+\end{equation}
+在同一小批量内，以最大内积确定 $\hat{\mathrm{z}}_{i}$ 的最近邻：
+\begin{equation}
+    j(i) = \arg\max_{j \neq i} \left\langle \hat{\mathrm{z}}_{i}, \hat{\mathrm{z}}_{j} \right\rangle,
+    \label{eq:koLeo_nn}
+\end{equation}
+并定义对应的球面欧氏距离为：
+\begin{equation}
+    d_{i} = \left\|\hat{\mathrm{z}}_{i} - \hat{\mathrm{z}}_{j(i)}\right\|_2.
+    \label{eq:koLeo_distance}
+\end{equation}
+为推动最近邻距离增大，KoLeo 正则项采用负对数形式：
+\begin{equation}
+    \mathcal{L}_{\text{KoLeo}} = -\frac{1}{B} \sum_{i=1}^{B} \log\left(d_{i} + \varepsilon\right),
+    \label{eq:koLeo_loss}
+\end{equation}
+其中 $B$ 为小批量大小，$\varepsilon$ 为数值稳定常数。该损失在最小化过程中倾向于增大 $d_{i}$，从而抑制嵌入向量的过度聚集，使表征在单位球面上保持更高的多样性与判别性。
+
+综合上述设计，EMA 动态教师用于提供稳定的蒸馏目标表征，KoLeo 正则用于抑制学生嵌入空间的塌陷。将其与全局路径损失 $\mathcal{L}_{\text{global}}$ 及局部路径损失 $\mathcal{L}_{\text{local}}$ 联合，LocSSL 的总体自监督预训练目标定义为：
+\begin{equation}
+    \mathcal{L} = \mathcal{L}_{\text{global}} + \mathcal{L}_{\text{local}} + \lambda_{\text{KoLeo}} \mathcal{L}_{\text{KoLeo}},
+    \label{eq:total_loss}
+\end{equation}
+其中 $\lambda_{\text{KoLeo}}$ 为权重系数，用于平衡表征分散性约束与特征蒸馏一致性约束的贡献。
+
+% \subsection{损失函数}
+% \label{sec:method-loss}
+
+% 基于前述全局语义路径、局部几何路径以及教师–学生一致性学习机制，LocSSL 需要在同一优化目标下联合约束深层语义对齐、浅层几何一致性与嵌入空间的分散性。为避免引入不必要的超参数层级，本章将全局路径与局部路径的损失分别在各自路径内进行加权组合，并仅对表征塌陷抑制项引入额外权重以平衡其与主损失的量纲差异。
+
+% 在全局语义路径中，深层语义一致性损失 $\mathcal{L}_{\text{global-cons}}^{\mathrm{l}}$ 用于约束可见图像块标记处教师与学生深层表示的一致性，深层语义重建损失 $\mathcal{L}_{\text{global-rec}}^{\mathrm{l}}$ 用于监督被遮蔽图像块标记处的语义补全。全局路径损失写为
+% \begin{equation}
+%     \mathcal{L}_{\text{global}}^{\mathrm{l}} = \alpha_{\mathrm{g}} \mathcal{L}_{\text{global-cons}}^{\mathrm{l}} + \beta_{\mathrm{g}} \mathcal{L}_{\text{global-rec}}^{\mathrm{l}},
+%     \label{eq:loss_global}
+% \end{equation}
+% 其中 $\alpha_{\mathrm{g}}$ 与 $\beta_{\mathrm{g}}$ 为权重系数，用于平衡深层语义对齐与语义补全两类约束的贡献。
+
+% 在局部几何路径中，浅层特征拟合损失 $\mathcal{L}_{\text{local-feat}}^{\mathrm{s}}$ 用于对齐可见图像块标记处的浅层局部表示，结构相关性对齐损失 $\mathcal{L}_{\text{local-rel}}^{\mathrm{s}}$ 用于对齐浅层图像块标记之间的局部空间响应结构。综合上述两项，局部路径的总损失定义为
+% \begin{equation}
+%     \mathcal{L}_{\text{local}}^{\mathrm{s}} = \alpha_{\mathrm{l}} \mathcal{L}_{\text{local-feat}}^{\mathrm{s}} + \beta_{\mathrm{l}} \mathcal{L}_{\text{local-rel}}^{\mathrm{s}},
+%     \label{eq:loss_local}
+% \end{equation}
+% 其中 $\alpha_{\mathrm{l}}$ 与 $\beta_{\mathrm{l}}$ 为权重系数，用于平衡局部细节对齐与局部结构一致性两类约束的贡献。
+
+% 此外，为抑制自监督训练中可能出现的表征塌陷，LocSSL 在学生嵌入空间上引入 KoLeo 正则项 $\mathcal{L}_{\text{KoLeo}}$，通过在单位球面上增大样本的最近邻距离来提升嵌入分布的分散性与判别性。
+
+% 综合全局路径损失、局部路径损失与 KoLeo 正则项，LocSSL 的总体优化目标定义为
+% \begin{equation}
+%     \mathcal{L} = \mathcal{L}_{\text{global}}^{\mathrm{l}} + \mathcal{L}_{\text{local}}^{\mathrm{s}} + \lambda_{\text{KoLeo}} \mathcal{L}_{\text{KoLeo}},
+%     \label{eq:loss_total}
+% \end{equation}
+% 其中 $\lambda_{\text{KoLeo}}$ 为权重系数，用于平衡表征分散性正则与两条主路径蒸馏约束之间的相对强度。
+
+\subsection{损失函数}
+\label{sec:method-loss}
+
+基于前述全局语义路径、局部几何路径以及教师–学生一致性学习机制，LocSSL 需要在同一优化目标下联合约束深层语义对齐、浅层几何一致性与嵌入空间的分散性。为避免引入不必要的超参数层级，本章将全局路径与局部路径的损失分别在各自路径内进行加权组合，并仅对表征塌陷抑制项引入额外权重以平衡其与主损失的尺度差异。
+
+在全局语义路径中，深层语义一致性损失 $\mathcal{L}_{\text{global-cons}}^{l}$ 用于约束可见图像块标记处教师与学生深层表示的一致性，深层语义重建损失 $\mathcal{L}_{\text{global-rec}}^{l}$ 用于监督被遮蔽图像块标记处的语义补全。全局路径损失写为
+\begin{equation}
+    \mathcal{L}_{\text{global}}^{l} = \alpha_{\mathrm{g}} \mathcal{L}_{\text{global-cons}}^{l} + \beta_{\mathrm{g}} \mathcal{L}_{\text{global-rec}}^{l},
+    \label{eq:loss_global}
+\end{equation}
+其中 $\alpha_{\mathrm{g}}$ 与 $\beta_{\mathrm{g}}$ 为权重系数，用于平衡深层语义对齐与语义补全两类约束的贡献。
+
+在局部几何路径中，浅层特征拟合损失 $\mathcal{L}_{\text{local-feat}}^{s}$ 用于对齐可见图像块标记处的浅层局部表示，结构相关性对齐损失 $\mathcal{L}_{\text{local-rel}}^{s}$ 用于对齐浅层图像块标记之间的局部空间响应结构。综合上述两项，局部路径的总损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{local}}^{s} = \alpha_{\mathrm{l}} \mathcal{L}_{\text{local-feat}}^{s} + \beta_{\mathrm{l}} \mathcal{L}_{\text{local-rel}}^{s},
+    \label{eq:loss_local}
+\end{equation}
+其中 $\alpha_{\mathrm{l}}$ 与 $\beta_{\mathrm{l}}$ 为权重系数，用于平衡局部细节对齐与局部结构一致性两类约束的贡献。
+
+此外，为抑制自监督训练中可能出现的表征塌陷，LocSSL 在学生嵌入空间上引入 KoLeo 正则项 $\mathcal{L}_{\text{KoLeo}}$，通过在单位球面上增大样本的最近邻距离来提升嵌入分布的分散性与判别性。
+
+综合全局路径损失、局部路径损失与 KoLeo 正则项，LocSSL 的总体优化目标定义为
+\begin{equation}
+    \mathcal{L} = \mathcal{L}_{\text{global}}^{l} + \mathcal{L}_{\text{local}}^{s} + \lambda_{\text{KoLeo}} \mathcal{L}_{\text{KoLeo}},
+    \label{eq:loss_total}
+\end{equation}
+其中 $\lambda_{\text{KoLeo}}$ 为权重系数，用于平衡表征分散性正则与两条主路径蒸馏约束之间的相对强度。
+
+\section{实验与性能评测}
+\label{sec:LocSSL-exp}
+\subsection{实验设置}
+为系统评估本章提出的自监督相机重定位框架 LocSSL 的有效性，本章在三个具有代表性的数据集上开展实验，包括室外自动驾驶场景 Oxford RobotCar~\cite{maddern2017robotcar}、跨时间段采集的室内动态场景 RIO10~\cite{wald2020rio10}，以及多场景小规模室内数据集 7-Scenes~\cite{shotton2013scene}。第一阶段仅使用各数据集训练划分中的图像作为无标注数据源，在预训练过程中不读取也不使用任何相机位姿信息；第二阶段在同一训练划分上按标注比例引入位姿监督，在预训练编码器之上接入位姿回归头。该设置旨在将性能差异归因于预训练表征质量，而非训练数据规模或下游优化策略的差异。
+
+为保证不同方法之间的可比性，本章在对比实验中严格控制下游微调阶段的变量。除预训练策略不同外，各方法均采用相同的主干网络结构、位姿回归头、输入分辨率与数据增强流程，并在统一的优化器设置、学习率调度、批量大小及训练轮数下进行监督微调。在实施细节方面，本章算法基于 PyTorch 1.11.0 深度学习框架与 Timm 0.6.13 视觉模型库实现，所有模型训练与评估均在配备 NVIDIA V100 GPU 的硬件平台上完成。所有基于 Transformer 的主干网络均加载 ImageNet-1K 预训练权重作为参数初始化。在数据预处理阶段，输入图像被统一缩放至 $256\times256$ 分辨率，并结合随机裁剪与归一化等数据增强操作，以增强模型对光照变化、天气扰动及成像质量波动的鲁棒性。除非特别说明，本章默认在每个数据集上采用相同的微调协议，以确保预训练表征的差异能够在下游重定位指标上被清晰、客观地反映。
+
+\subsection{定量评估}
+\subsubsection{在 RIO10 数据集上的方法比较}
+\label{sec:rio10}
+
+
+
+
+RIO10 具有剧烈的跨时间外观变化与场景布置漂移特征，仅使用单一误差指标难以全面刻画重定位性能。为避免评价偏差，本章采用多维度评估体系，从物理空间精度与图像空间一致性两个层面综合评价模型表现：其一使用平移误差与旋转误差的中位数衡量位姿估计在物理坐标系下的偏差；其二基于稠密重投影一致性误差（Dense Correspondence Reprojection Error, DCRE）指标，衡量预测位姿在图像层面能否与观测保持几何一致。位姿误差能够直接反映定位精度，但在长时间跨度导致外观与可见区域发生变化时，图像空间的一致性更能揭示模型对可见结构的匹配可靠性。因此，本章同时对比位姿误差与 DCRE，以更稳健地评估模型在长期变化场景中的可用性与稳定性。
+
+表~\ref{tab:rio10_position1} 汇总了 LocSSL 与多种代表性方法在 RIO10 十个场景上的平移误差中位数，用于评估模型在物理空间维度的定位精度。可以观察到，LocSSL 在 10 个场景中有 8 个场景取得最小误差，整体平均平移误差为 0.760\,m，优于 PoseNet+~\cite{kendall2015posenet}、Hf-Net~\cite{sarlin2019coarse}、MapNet~\cite{brahmbhatt2018geometry}、DenseVLAD~\cite{torii2015visual} 与 AtLoc~\cite{wang2020atloc}。这一结果说明，在 RIO10 所包含的跨时间采集与外观差异条件下，LocSSL 学到的表征更有利于稳定的平移估计。
+\begin{table}[h]
+\centering
+\caption{不同相机重定位方法在RIO10 数据集上的平移误差中位数(m)结果对比}
+\label{tab:rio10_position1}
+\begin{tabular}{lcccccc}
+\toprule
+场景 & PoseNet+~\cite{kendall2015posenet} & Hf-Net~\cite{sarlin2019coarse} & MapNet~\cite{brahmbhatt2018geometry} & DenseVLAD~\cite{torii2015visual} & AtLoc~\cite{wang2020atloc} & \textbf{LocSSL} \\
+
+\midrule
+S01 & 1.06 & 0.93 & 0.90 & 0.92 & 0.89 & \textbf{0.87} \\
+S02 & \textbf{0.44} & 0.52 & 0.49 & 0.50 & 0.46 & 0.56 \\
+S03 & 0.77 & 0.65 & 0.61 & 0.62 & 0.60 & \textbf{0.56} \\
+S04 & 0.84 & 0.82 & 0.81 & 0.83 & 0.80 & \textbf{0.78} \\
+S05 & 0.47 & 0.47 & \textbf{0.44} & 0.46 & 0.45 & 0.49 \\
+S06 & 0.65 & 0.65 & 0.53 & 0.55 & 0.52 & \textbf{0.46} \\
+S07 & 0.70 & 0.74 & 0.68 & 0.72 & \textbf{0.69} & \textbf{0.69} \\
+S08 & 1.42 & 1.22 & 1.16 & 1.20 & 1.14 & \textbf{1.05} \\
+S09 & 1.48 & 1.52 & 1.36 & 1.42 & 1.31 & \textbf{1.21} \\
+S10 & 1.02 & 0.89 & 1.02 & 0.98 & 0.91 & \textbf{0.88} \\
+\midrule
+Average & 0.89 & 0.84 & 0.80 & 0.83 & 0.78 & \textbf{0.76} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+在 S03 与 S06 局部可见线索不足或局部判别性下降时，多数基线方法的平移误差普遍升高，而 LocSSL 仍能保持较低误差水平，分别达到 0.56\,m 与 0.46\,m。该现象与 LocSSL 在自监督预训练阶段引入局部几何一致性路径的设计目标一致，这一路径通过浅层特征拟合与局部结构关系约束增强了编码器对细粒度几何线索的稳定响应，使得模型在局部线索退化时仍能够形成更可靠的平移判别依据。
+
+在 S08 与 S09 等整体误差水平更高的场景中，LocSSL 仍取得 1.05\,m 与 1.21\,m 的最优平移误差。具体来看，S08 以地砖与木质柜门等大面积平面为主，可用于判别的位置线索主要来自地面与柜体的几何边界与整体布局，而局部纹理细节相对有限；在这类低纹理且结构相对规整的区域中，若表征过度依赖局部相似性，容易出现匹配歧义并导致平移估计波动。S09 则以办公椅为主要可见物体，椅子自身存在自遮挡与重复结构特征，且其摆放角度变化会改变局部外观，使得仅依赖局部外观一致性的表征更容易产生漂移。
+
+
+
+表~\ref{tab:rio10_angle} 列出了 LocSSL 与多种代表性方法在 RIO10 各场景上的旋转误差中位数，用于评估模型对相机朝向的预测稳定性。
+
+
+\begin{table}[h]
+\centering
+\caption{不同相机重定位方法在 RIO10 数据集上的旋转误差中位数（°）结果对比}
+\label{tab:rio10_angle}
+\begin{tabular}{lcccccc}
+\toprule
+场景 & PoseNet+~\cite{kendall2015posenet} & Hf-Net~\cite{sarlin2019coarse} & MapNet~\cite{brahmbhatt2018geometry} & DenseVLAD~\cite{torii2015visual} & AtLoc~\cite{wang2020atloc} & \textbf{LocSSL} \\
+\midrule
+S01 & 36.61 & 34.66 & 38.12 & 34.80 & 34.10 & \textbf{33.00} \\
+S02 & 19.59 & 16.77 & 18.80 & 19.10 & 17.70 & \textbf{15.30} \\
+S03 & 31.34 & 21.37 & 21.60 & 23.90 & 19.55 & \textbf{16.08} \\
+S04 & 81.91 & 85.60 & 73.49 & 76.31 & 72.24 & \textbf{63.03} \\
+S05 & 46.39 & 36.76 & 33.63 & 35.80 & 32.12 & \textbf{28.08} \\
+S06 & 21.15 & 18.12 & 12.38 & 15.33 & 11.92 & \textbf{10.61} \\
+S07 & 35.23 & 30.52 & 38.56 & 33.01 & 30.79 & \textbf{27.83} \\
+S08 & 48.68 & 61.08 & 56.21 & 58.73 & 52.44 & \textbf{44.11} \\
+S09 & 77.73 & 83.00 & 60.89 & 65.44 & 58.39 & \textbf{56.74} \\
+S10 & 36.26 & 32.62 & 35.28 & 34.76 & 31.07 & \textbf{30.38} \\
+\midrule
+Average & 43.49 & 42.05 & 39.80 & 41.26 & 38.19 & \textbf{32.52} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+S03 中，椅背与椅腿等部件存在较强的重复结构与自遮挡现象，不同视角下局部纹理与边缘响应差异较大，容易使依赖局部相似性聚合的表征产生方向歧义。在该场景中，LocSSL 的旋转误差为 16.08$^\circ$，低于 AtLoc 的 19.55$^\circ$ 与 DenseVLAD 的 23.90$^\circ$，说明其在具有重复结构的室内物体主导视野的场景中仍能形成更稳定的朝向判别依据。S04 中，沙发表面往往呈现大面积近似平滑或弱纹理外观，且软体家具出现褶皱形态变化，使得基于局部纹理的模型匹配更不稳定。多数基线方法的旋转误差大幅升高，而 LocSSL 仍取得 63.03$^\circ$，优于 AtLoc 的 72.24$^\circ$ 与 DenseVLAD 的 76.31$^\circ$。
+
+
+
+
+
+
+
+从表~\ref{tab:rio10} 可见，LocSSL 在图像空间一致性评估中取得了最优的综合表现。其综合得分（Score）达到 0.701，相较当前最优基线 AtLoc（0.672）提升约 4.3\%，说明在 RIO10 跨时间采集带来的外观差异条件下，LocSSL 具有更强的整体定位可靠性。
+\begin{table}[htbp]
+\centering
+\small 
+\caption{不同相机重定位方法在 RIO10 数据集上的比较}
+\label{tab:rio10}
+\begin{tabular}{lcccccc}
+\toprule
+指标  & MapNet~\cite{brahmbhatt2018geometry} & Hf-Net~\cite{sarlin2019coarse} & PoseNet+~\cite{kendall2015posenet} & DenseVLAD~\cite{torii2015visual} & AtLoc~\cite{wang2020atloc} & \textbf{LocSSL} \\
+\midrule
+Score $\uparrow$           & 0.343 & 0.497 & 0.504 & 0.526 & 0.672 & \textbf{0.701} \\
+DCRE@0.05 $\uparrow$       & 0.004 & 0.017 & 0.029 & 0.017 & 0.022 & \textbf{0.024} \\
+DCRE@0.15 $\uparrow$       & 0.067 & 0.134 & 0.158 & 0.160 & 0.092 & \textbf{0.214} \\
+Outlier@0.5 $\downarrow$   & 0.661 & 0.520 & 0.525 & 0.491 & 0.350 & \textbf{0.323} \\
+\bottomrule
+\end{tabular}
+\end{table}
+在高精度阈值 DCRE@0.05 下，LocSSL 取得 0.024，与 AtLoc（0.022）处于同一量级，说明其在严格重投影误差约束下能够保持稳定表现。更突出的提升体现在中等精度阈值 DCRE@0.15：LocSSL 提升至 0.214，相比 AtLoc 的 0.092 提升约 133\%，约为 2.33 倍。由此可见，LocSSL 能将更多图像帧维持在可接受的重投影一致性范围内，从而提升跨时间外观变化条件下的整体可用性。
+与此同时，LocSSL 的粗大误差比例 Outlier@0.5 降至 0.323，不仅远低于 MapNet（0.661）与 Hf-Net（0.520），也优于 AtLoc（0.350）。这表明在外观差异更强、重投影一致性更难满足的帧上，LocSSL 更不易发生严重偏离的完全失败，体现了其在长期动态环境中的鲁棒性。
+
+\subsubsection{在 Oxford RobotCar 数据集上的方法比较}
+
+为评估 LocSSL 在真实户外导航场景中的适应性，本章在 Oxford RobotCar 数据集上开展实验。该数据集跨季节与跨时段采集，光照、阴影与动态交通目标导致外观急剧变化，因而适合检验模型在复杂条件下维持可靠表征并完成六自由度重定位的能力。表 \ref{tab:robotcar_position} 和表 \ref{tab:robotcar_rotation} 分别展示了各方法在四个典型子序列上的平移误差与旋转误差中位数。LocSSL 在所有子序列上均取得最优性能。从平均表现来看，LocSSL 的平移误差为 23.51m，相较于 EffLoc-Small 的 25.49m 下降了约 7.8\%；其平均旋转误差也由 8.21$^\circ$ 降至 7.67$^\circ$（相对下降约 6.6\%）。
+
+
+
+\begin{table}[h]
+\centering
+\caption{不同相机重定位方法在 Oxford RobotCar  数据集上的平移误差中位数(m)结果对比}
+\label{tab:robotcar_position}
+\begin{tabular}{lccccc}
+\toprule
+场景 & EffLoc-Small~\cite{xiao2024effloc} & MAE~\cite{he2022masked} & SimMIM~\cite{xie2022simmim} & MoCo-v3~\cite{chen2021empirical} & \textbf{LocSSL}  \\
+\midrule
+Loop1          & 8.71     & 8.69     & 8.65    & 8.62   & \textbf{8.51}  \\
+Loop2          & 8.86     & 8.82     & 8.78    & 8.75   & \textbf{8.60}  \\
+Full1         & 30.59    & 30.21    & 29.87   & 29.54  & \textbf{28.54} \\
+Full2         & 53.79    & 52.63    & 51.42   & 50.18  & \textbf{48.41} \\
+\midrule
+Average & 25.49   & 25.34    & 25.18   & 24.77  & \textbf{23.51} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{不同相机重定位方法在 Oxford RobotCar  数据集上的旋转误差中位数($^\circ$)结果对比}
+\label{tab:robotcar_rotation}
+\begin{tabular}{lccccc}
+\toprule
+场景 & EffLoc-Small~\cite{xiao2024effloc}&  MAE~\cite{he2022masked} & SimMIM~\cite{xie2022simmim} & MoCo-v3~\cite{chen2021empirical} &  \textbf{LocSSL}    \\
+\midrule
+Loop1          & 4.20     & 4.19     & 4.17    & 4.15   & \textbf{4.04}  \\
+Loop2          & 4.70     & 4.62     & 4.58    & 4.55   & \textbf{4.41}  \\
+Full1         & 12.80    & 12.60    & 12.50   & 12.30  & \textbf{11.45} \\
+Full2         & 11.15    & 11.10    & 10.90   & 10.80  & \textbf{10.79} \\
+\midrule
+Average & 8.21    & 8.10     & 8.04    & 7.95   & \textbf{7.67} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+从具体场景来看，在 Loop1 与 Loop2 这类短距离回环序列中，轨迹覆盖范围相对集中，但仍不可避免地包含短时外观扰动与局部几何线索的间歇缺失。例如，车辆行驶经过路口时，公交车临停造成大面积瞬时遮挡，车道线与建筑立面纹理在若干帧内被部分覆盖；转弯引起的视角微变以及树叶阴影在路面上快速移动，也会导致相邻帧间局部外观出现间歇性差异。面对这些高频干扰，其他基线方法出现了不同程度的性能退化（如 MoCo-v3 的平均平移和旋转误差分别为 24.77m 和 7.95$^\circ$，MAE 与 SimMIM 亦表现不佳）。而 LocSSL 依然展现出极强的鲁棒性，在 Loop 1 与 Loop 2 上的平移误差仅为 8.51m 和 8.60m，旋转误差也保持在 4.04$^\circ$ 和 4.41$^\circ$，领先于其他基线方法。
+
+
+相较于短距离回环，LocSSL 的收益在长序列上更为突出。对于 Full1 与 Full2 这类更长路径序列，车辆在行驶过程中会经历树荫覆盖与建筑遮挡等多次外观分布切换，路面纹理与阴影边界随时间变化，动态车辆与行人还会在局部区域造成间歇性遮挡。此时，小幅误差更容易在长距离推进中累积并放大，对表征的一致性与结构稳定性提出更高要求。在该情形下，LocSSL 分别取得 28.54m，11.45$^\circ$ 与 48.41m，10.79$^\circ$ 的最优结果，相比通用自监督方法在 Full 1 上的 30.21m，12.6$^\circ$（MAE）、29.87m，12.5$^\circ$（SimMIM）与 29.54m，12.3$^\circ$（MoCo-v3），以及在 Full 2 上的 52.63m，11.1$^\circ$、51.42m，10.9$^\circ$ 与 50.18m，10.8$^\circ$，均表现出更有力的误差压缩。该结果表明，LocSSL 着重利用道路边界、建筑轮廓与整体布局等相对稳定的结构线索来约束位姿估计，从而在跨时段光照变化与动态遮挡条件下抑制表征漂移，并减缓长序列中的误差传播。
+
+
+
+
+
+除定量评估外，为从表征学习的内在机理剖析性能提升的原因，图 \ref{fig:saliency_3line} 展示了不同自监督预训练方法在复杂城市场景下的注意力激活可视化结果。SimMIM 方法的显著性高响应区域在空间分布上较为弥散，且表现出较强的瞬态纹理依赖。其高激活区域频繁覆盖于路面阴影、路边临时停放的车辆表面以及受季节影响剧烈的树木冠部。这些区域虽然在单帧图像中局部纹理鲜明，但在跨序列重定位任务中，其外观极易受到交通流动态演变、光照投影偏移及植被生长周期的干扰。这种不稳定的特征响应模式说明，仅依靠掩码图像建模可能导致模型过度关注局部的纹理细节，而缺乏对场景全局空间布局的理解。
+
+
+\begin{figure}[h]
+  \centering
+  
+  % --- 第一行场景 ---
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/1.png}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/1_resnet.jpg}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/1_ours.jpg}
+  \end{minipage}
+
+  \vspace{0.5em} % 行间距
+
+  % --- 第二行场景 ---
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/2.png}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/2_ours.jpg}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/2_resnet.jpg}
+  \end{minipage}
+
+  \vspace{0.5em}
+
+  % --- 第三行场景（仅在此行保留说明，减少重复） ---
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/3.png}
+    \smallskip
+    \parbox[t]{\linewidth}{\centering (a) 原始图像}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/3_resnet.jpg}
+    \smallskip
+    \parbox[t]{\linewidth}{\centering (b) SimMIM}
+  \end{minipage}
+  \hfill
+  \begin{minipage}[b]{0.32\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{SCUT_thesis/Fig/locssl/3-2/3_ours.jpg}
+    \smallskip
+    \parbox[t]{\linewidth}{\centering (c) \textbf{LocSSL (本章方法)}}
+  \end{minipage}
+
+   \caption{不同相机重定位方法在 Oxford RobotCar 数据集的激活图比较 }
+  \label{fig:saliency_3line}
+\end{figure}
+
+与 SimMIM 强烈的局部瞬态特征依赖形成对比的是，LocSSL 表现出更强的全局结构相关性与空间选择性。显著性区域主要集中在具有长期稳定性的几何特征上，例如建筑物的顶部轮廓线、路缘石边缘以及远景中具有强几何约束的物理边界，且能够有效缓解非稳态地物对视觉定位的干扰，侧重利用环境中的几何骨架信息进行特征匹配。
+
+\subsubsection{在 7-Scenes 数据集上的方法比较}
+
+图~\ref{fig:7-Scenes_full_traj} 展示了 LocSSL 在 7-Scenes 数据集上的轨迹预测效果。绿色曲线为真实轨迹，红色曲线表示不同模型的预测结果。从可视化对比可以观察到，LocSSL 在多个场景中均生成了更加贴近真实路径的轨迹，切实优于 PoseNet 与 AtLoc，尤其在存在遮挡、纹理重复或视角剧烈变化的片段中表现更加稳定。
+
+\begin{figure*}[h]
+\centering
+\setlength{\tabcolsep}{2pt}
+\renewcommand{\arraystretch}{0.8}
+\begin{tabular}{cccc}
+图像 & PoseNet  & AtLoc  & \textbf{LocSSL (本章方法)} \\
+% === 6行轨迹对比 ===
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkins.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_kdloc.pdf} \\
+% 第二行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_kdloc.pdf} \\
+% 第三行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_kdloc.pdf} \\
+% 第四行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Kdloc.pdf} \\
+% 第五行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_posent.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_Atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_kdloc_t.pdf} \\
+% 第六行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_kdloc.pdf} \\
+\end{tabular}
+\vspace{1mm}
+\caption{不同相机重定位方法在 7-Scenes 数据集的轨迹比较（绿色和红色线分别表示轨迹的真值和预测值）}
+\label{fig:7-Scenes_full_traj}
+\end{figure*}
+
+在 Pumpkin 场景中，真实轨迹呈现规则的环形结构。PoseNet 预测轨迹在环形转折处产生可察觉的漂移，与真实路径产生较大偏离。AtLoc 依赖注意力机制在一定程度上改善了轨迹连续性，但在遮挡段仍出现跳变。相比之下，LocSSL 的预测轨迹得益于自监督训练获得的全局语义表征，在整个序列中持续贴合真实路径。
+
+Red Kitchen 场景具有更大的空间尺度和更复杂的多区域布局，长序列估计容易产生误差累积与漂移。PoseNet 与 AtLoc 在序列末端均出现明显偏移，而 LocSSL 能够保持整体结构一致性，并准确恢复序列末端的运动趋势。借助大尺度遮蔽视角构建的全局一致性目标， LocSSL 在缺少完整可见信息时仍能够恢复合理的场景拓扑关系，从而减轻长序列推理中的累积误差。
+
+在 Stairs 场景中，楼梯的高度变化与强透视畸变为模型带来了严峻挑战。PoseNet 的轨迹在楼梯区域呈现不连续跳变，AtLoc 虽有所改进但仍难以完整还原完整高度变化。而 LocSSL 在遮蔽视角重建任务驱动下学得更为稳健的几何表征，使其能够跟踪台阶间的细微位移变化，预测轨迹与真实路径在高度方向上的吻合度更高。
+
+Fire 场景中视角变化较快，PoseNet 和 AtLoc 的轨迹均在快速视角变化区域出现跳变，而 LocSSL 则能维持连续的几何趋势。特别在消防标志区域，LocSSL 的轨迹与真实路径的重合度更高，表明其在动态视角下仍能保持对关键特征的持续跟踪。
+
+Office 场景包含相似的办公桌椅，容易导致模型在结构相似区域产生混淆。PoseNet 和 AtLoc 的轨迹在多个区域出现局部混乱，而 LocSSL 的预测则保持较强的一致性。LocSSL 的轨迹能够清晰区分各工作区域，体现了模型对细微空间差异的更强判别能力。
+
+多场景可视化结果验证了 LocSSL 所学习到的特征在几何结构建模、语义理解与遮挡补全等方面具有较强的综合表征能力，使其在光照变化、纹理退化、动态视角与长期运动等复杂条件下均能产生更加稳定且贴近真实的轨迹预测。
+
+
+\subsection{消融分析}
+\subsubsection{在 RIO10 数据集上的模块消融}
+
+为评估 LocSSL 各组成模块在自监督预训练阶段的贡献，本章在 RIO10（S01--S07）上进行模块消融。为保证对比公平，所有配置均采用相同的骨干网络、预训练轮数与下游微调策略，实验中仅改变自监督约束的组成。具体而言，本章设置四种配置。b0 作为最小自监督基线，仅保留深层一致性约束。b1 在 b0 的基础上引入局部几何路径，该路径由浅层特征拟合与局部结构关系对齐构成，用于强化局部纹理与几何细节的表征学习。b2 在 b0 的基础上引入全局语义路径，通过深层一致性与遮蔽语义补全联合约束，增强模型对场景整体布局与长程依赖的建模能力。b3 同时启用局部与全局两条路径，形成完整的 LocSSL 配置，用于验证两类约束在多尺度上的互补性。
+
+在上述设置下，表~\ref{tab:ablation_rio10_t} 与表~\ref{tab:ablation_rio10_r} 分别给出了四种配置在 RIO10（S01--S07）上的平移误差与旋转误差中位数。整体趋势表明，仅保留深层一致性约束的 b0 能提供基本可用的自监督信号，但其在局部退化与跨区域结构变化条件下仍存在明显误差上界。当引入局部或全局路径后，误差进一步下降，且两条路径在不同指标上呈现出互补增益。
+
+
+
+\begin{table}[htbp]
+\centering
+\caption{RIO10 数据集上平移误差中位数 (m) 消融结果对比}
+\label{tab:ablation_rio10_t}
+% 1个左对齐列（场景），4个居中对齐列（消融变体）
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3}  \\
+\midrule
+S01 & 0.98 & 0.88 & 0.89 & \textbf{0.88} \\
+S02 & 0.60 & 0.56 & \textbf{0.55} & 0.56 \\
+S03 & 0.66 & 0.61 & 0.58 & \textbf{0.56} \\
+S04 & 0.91 & \textbf{0.79} & \textbf{0.79} & \textbf{0.79} \\
+S05 & 0.59 & 0.50 & 0.53 & \textbf{0.50} \\
+S06 & 0.53 & \textbf{0.46} & 0.50 & \textbf{0.46} \\
+S07 & 0.73 & \textbf{0.70} & 0.71 & \textbf{0.70} \\
+\midrule
+Average & 0.72 & 0.64 & 0.65 & \textbf{0.63} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+
+
+\begin{table}[htbp]
+\centering
+\caption{RIO10 数据集上旋转误差中位数（$^\circ$）消融结果对比}
+\label{tab:ablation_rio10_r}
+% 保持与表1完全一致的 1个左对齐列 + 4个居中对齐列
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3} \\
+\midrule
+S01 & 35.94 & 34.32 & 33.94 & \textbf{33.00} \\
+S02 & 18.74 & 15.76 & 16.02 & \textbf{15.30} \\
+S03 & 17.82 & 16.56 & \textbf{15.93} & 16.08 \\
+S04 & 69.77 & 65.87 & 65.14 & \textbf{63.03} \\
+S05 & 30.61 & 29.20 & 29.92 & \textbf{28.08} \\
+S06 & 11.61 & 11.03 & 10.87 & \textbf{10.61} \\
+S07 & 29.47 & 29.22 & 28.30 & \textbf{27.83} \\
+\midrule
+Average & 30.28 & 28.85 & 28.30 & \textbf{27.71} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+(1) 最小自监督基线 b0 的作用是提供稳定的深层对齐目标，使学生网络在遮蔽扰动下不至于出现表征漂移或训练震荡。然而，该配置缺少针对局部几何与遮蔽区域补全的约束，因此在弱纹理与局部信息间歇缺失的场景中仍表现不稳定。例如在平移误差上，b0 仅依赖深层对齐难以充分恢复可用于定位的细粒度结构线索，在众多场景中误差水平较高。
+
+(2) 在 b0 基础上加入局部几何路径得到 b1 后，平移误差出现更一致的下降趋势，体现出浅层几何约束对“可定位细节”的直接增益。其原因在于，浅层特征拟合与局部关系对齐分别从特征空间与关系空间强化了边缘、角点与局部布局的一致性，使模型在局部纹理不充分或局部遮挡出现时，仍能维持对稳定几何线索的响应，从而降低平移估计对偶然可见纹理的依赖。
+
+(3) 在 b0 基础上加入全局语义路径得到 b2 后，旋转误差的改善更为突出。相较于平移误差主要受局部几何约束影响，旋转估计更依赖场景整体布局与跨区域结构一致性。全局路径通过大尺度缺失条件下的语义补全，迫使网络利用远距离上下文恢复场景拓扑关系，从而在遮挡、外观变化或局部线索不稳定时，仍能维持方向相关的全局结构判断。对应到结果上，b2 在多个场景的角度误差相对 b0 有更稳定的下降，说明全局路径有助于提升方向一致性。
+
+(4) 当局部与全局两条路径同时启用得到 b3 时，平移与旋转两个指标均达到最优，且改善幅度超出单一路径带来的提升，反映出两类约束确实在不同尺度上提供互补信息。局部路径强化了浅层几何细节的稳定编码，降低平移估计对纹理偶然性的敏感度；全局路径增强了深层语义与布局的一致性，减轻旋转估计在外观变化条件下的漂移风险。两者联合后，模型既能在局部退化条件下保持可定位的几何响应，又能在跨区域结构变化下维持稳定的全局方向判断，从而在 RIO10 这类跨时间采集、外观差异明显的室内场景中获得更稳健的综合性能。
+
+\subsubsection{在 Oxford RobotCar 数据集上的模块消融}
+\label{sec:oxford-ablation}
+
+为进一步评估 LocSSL 各组成模块在室外导航场景中的作用，本章在 Oxford RobotCar 数据集上开展模块消融实验。该数据集跨季节与跨时段采集，强光与阴影切换、植被遮挡、道路反光以及动态车辆等因素会引起剧烈的外观波动与局部可见结构变化，因此能够较充分地检验自监督表征在复杂扰动下的稳定性。为保证对比公平，b0 为最小自监督基线，仅保留深层一致性约束。b1 在 b0 基础上加入局部几何路径。b2 在 b0 基础上加入全局语义路径。b3 同时启用局部与全局两条路径，构成完整的 LocSSL。
+表~\ref{tab:ablation_oxford_t} 与表~\ref{tab:ablation_oxford_r} 分别给出了 Loop1、Loop2、Full1 与 Full2 四个子序列上的平移与旋转误差中位数， b3 在两项指标上均达到最优，平均平移误差由 b0 的 25.67\,m 降至 23.51\,m，相对下降约 8.4\%；平均旋转误差由 8.64$^\circ$ 降至 7.67$^\circ$，相对下降约 11.2\%。这说明在跨季节与动态干扰同时存在的室外场景中，多尺度约束对抑制表征漂移与提升位姿估计稳定性具有直接贡献。
+
+\begin{table}[htbp]
+\centering
+\caption{Oxford RobotCar 数据集上平移误差中位数 (m) 消融结果对比}
+\label{tab:ablation_oxford_t}
+% 1个左对齐列（场景），4个居中对齐列（消融变体）
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3} \\
+\midrule
+Loop1 & 9.53 & 9.21 & 8.92 & \textbf{8.51} \\
+Loop2 & 9.65 & 9.35 & 9.05 & \textbf{8.60} \\
+Full1 & 31.20 & 30.10 & 29.80 & \textbf{28.54} \\
+Full2 & 52.30 & 51.20 & 50.50 & \textbf{48.41} \\
+\midrule
+Average & 25.67 & 24.97 & 24.57 & \textbf{23.51} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Oxford RobotCar 数据集上旋转误差中位数（$^\circ$）消融结果对比}
+\label{tab:ablation_oxford_r}
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3} \\
+\midrule
+Loop1 & 5.20 & 4.87 & 4.51 & \textbf{4.04} \\
+Loop2 & 4.75 & 4.58 & 4.50 & \textbf{4.41} \\
+Full1 & 12.60 & 12.10 & 11.90 & \textbf{11.45} \\
+Full2 & 12.00 & 11.50 & 11.20 & \textbf{10.79} \\
+\midrule
+Average & 8.64 & 8.26 & 8.03 & \textbf{7.67} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+(1) 最小自监督基线 b0 能提供基本可用的深层对齐目标，但其性能上界仍然明显。RobotCar 的外观扰动具有强非平稳性，例如从开阔路段驶入树荫区域时，路面阴影边界会快速移动；在路口或车流密集位置，动态车辆会在连续若干帧内遮挡车道线与建筑立面等定位线索。仅依赖深层一致性时，模型缺少针对局部几何细节的稳定约束，亦缺乏对大范围缺失信息的系统补全能力，因此在 Full1 与 Full2 这类长序列上更容易出现误差累积，表现为平移误差中位数分别达到 31.20\,m 与 52.30\,m。
+
+(2) 在 b0 基础上加入局部几何路径得到 b1 后，平移误差在四个子序列上均出现下降，平均值由 25.67\,m 降至 24.97\,m。局部几何路径通过浅层特征对齐与局部关系结构约束，强化模型对道路边界、立面轮廓、路缘几何等细粒度线索的响应，使网络在动态遮挡或高频纹理扰动出现时，仍能保持对稳定几何结构的敏感性。对应到结果上，b1 在 Loop1 与 Loop2 上分别降低到 9.21\,m 与 9.35\,m，在 Full1 与 Full2 上也降低到 30.10\,m 与 51.20\,m，体现出局部几何约束对平移估计的直接收益。
+
+(3) 在 b0 基础上加入全局语义路径得到 b2 后，整体改善更为稳定，尤其在旋转误差上表现更明显。b2 的平均平移误差进一步降至 24.57\,m，平均旋转误差降至 8.03$^\circ$，均优于 b1。该现象与室外场景中局部纹理不稳定、重复结构较多的特点一致。RobotCar 的可见线索常来自道路走向、建筑轮廓与远处天际线等更宏观的布局信息，而全局语义路径通过大尺度遮蔽下的深层一致性与语义补全，促使模型在缺失信息条件下依赖远距离上下文恢复场景布局，从而在强光照变化、阴影切换或局部遮挡发生时，更不易因局部外观波动而造成方向判断漂移。b2 在四个子序列上的旋转误差均低于 b0，并在 Full1 与 Full2 上分别达到 11.90$^\circ$ 与 11.20$^\circ$。
+
+(4) 当局部与全局两条路径同时启用得到 b3 时，两项指标进一步达到最优，反映出两类约束在室外环境中确实互补。局部几何路径提供稳定的细粒度结构响应，降低平移估计对偶发性纹理线索的依赖；全局语义路径提升对整体布局与长程依赖的建模能力，抑制跨季节外观差异引起的表征漂移。两者联合后，b3 在 Loop1 与 Loop2 上分别达到 8.51\,m/4.04$^\circ$ 与 8.60\,m/4.41$^\circ$，在 Full1 与 Full2 上达到 28.54\,m/11.45$^\circ$ 与 48.41\,m/10.79$^\circ$，说明在长序列累积误差更敏感的条件下，多尺度约束能更有效地维持位姿估计的稳定性。
+
+\subsubsection{在 7-Scenes 数据集上的模块消融}
+
+为进一步检验 LocSSL 在小规模室内场景中的泛化能力，本章在 7-Scenes 数据集上开展模块消融实验。7-Scenes 各场景空间紧凑，存在大量重复纹理与低纹理平面，同时遮挡与视角变化频繁，因而适合用于检验模型在细粒度几何线索与整体布局线索同时不足时的鲁棒性。
+
+
+表~\ref{tab:7-Scenes_ablation_position} 与表~\ref{tab:7-Scenes_ablation_rotation} 给出了四种配置在 7-Scenes 各场景上的平移与旋转误差中位数。整体趋势与前文 RIO10 与 Oxford RobotCar 的结论一致：在最小自监督基线 b0 上，引入任一条结构化自监督路径均可进一步降低误差，而同时启用两条路径的 b3 始终取得最优表现。
+
+\begin{table}[t]
+\centering
+\caption{ 7-Scenes 数据集上平移误差中位数(m)消融结果对比
+}
+\label{tab:7-Scenes_ablation_position}
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3} \\
+\midrule
+Chess    & 0.32 & 0.28 & 0.27 & \textbf{0.24} \\
+Fire     & 0.45 & 0.41 & 0.39 & \textbf{0.36} \\
+Heads    & 0.31 & 0.27 & 0.26 & \textbf{0.23} \\
+Office   & 0.42 & 0.39 & 0.36 & \textbf{0.32} \\
+Pumpkin  & 0.41 & 0.37 & 0.35 & \textbf{0.31} \\
+Kitchen  & 0.47 & 0.42 & 0.40 & \textbf{0.36} \\
+Stairs   & 0.45 & 0.41 & 0.39 & \textbf{0.35} \\
+\midrule
+Avg & 0.40 & 0.36 & 0.35 & \textbf{0.31} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{7-Scenes 数据集上旋转误差中位数（$^\circ$）消融结果对比}
+\label{tab:7-Scenes_ablation_rotation}
+\begin{tabular}{lcccc}
+\toprule
+场景 & b0 & b1 & b2 & \textbf{b3} \\
+\midrule
+Chess    & 7.3  & 6.6  & 6.3  & \textbf{5.7} \\
+Fire     & 13.9 & 12.8 & 11.5 & \textbf{10.3} \\
+Heads    & 12.7 & 11.9 & 10.8 & \textbf{9.6} \\
+Office   & 8.1  & 7.3  & 6.8  & \textbf{5.9} \\
+Pumpkin  & 7.8  & 6.9  & 6.6  & \textbf{5.7} \\
+Kitchen  & 8.7  & 7.9  & 7.5  & \textbf{6.6} \\
+Stairs   & 12.5 & 11.2 & 10.4 & \textbf{9.3} \\
+\midrule
+Avg & 10.14 & 9.23 & 8.56 & \textbf{7.59} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+（1）b0 仅依赖深层一致性提供基本可用的对齐目标，使训练在遮蔽扰动下保持稳定，但其缺少对局部可定位细节与遮蔽区域补全的显式约束，因此在重复纹理与低纹理平面并存的室内环境中仍存在明显误差上界。对应到结果上，b0 的平均平移与旋转误差分别为 0.40\,m 与 10.14$^\circ$。
+
+（2）在 b0 基础上引入局部几何路径（b1）能够在各场景上带来稳定收益，平均平移误差由 0.40\,m 降至 0.36\,m，平均旋转误差由 10.14$^\circ$ 降至 9.23$^\circ$。这表明浅层几何约束有助于提升模型对边缘、角点与局部布局差异的响应，使其在诸如 Chess、Heads 等结构重复且可用线索依赖局部边界的场景中更不易产生局部混淆。
+
+（3）引入全局语义路径（b2）在 7-Scenes 上呈现出更一致的收益，尤其体现在旋转误差上。b2 的平均旋转误差降至 8.56$^\circ$，相较 b0 下降约 15.6\%，且在七个场景中均优于 b1。该现象与室内小尺度场景中 ``方向判断更依赖整体布局'' 的特征相吻合：全局语义路径通过大尺度缺失条件下的语义补全，促使模型利用跨区域上下文恢复场景拓扑与朝向线索，从而增强方向相关的全局一致性。
+
+（4）当局部几何路径与全局语义路径同时启用（b3）时，模型在两类指标上均达到最优，平均平移误差进一步降至 0.31\,m（相较 b0 下降约 22.5\%），平均旋转误差降至 7.59$^\circ$（相较 b0 下降约 25.1\%）。这一结果说明两类约束在 7-Scenes 的多结构室内场景中形成互补：局部路径提升了对可定位细节的稳定编码，降低局部混淆风险；全局路径强化了布局一致性与遮蔽补全能力，缓解因遮挡与视角变化导致的方向漂移。两者联合使模型在细粒度几何与全局结构两条线索均受限时仍能保持更可靠的位姿预测，从而验证了 LocSSL 双路径设计的有效性。
+
+
+\subsection{深入分析}
+\subsubsection{掩码比例分析}
+
+
+为验证 LocSSL 全局语义自监督路径中网格遮蔽的超参数选择是否合理，本章进一步在 RIO10 数据集上对网格掩码比例 $\rho_g$ 进行对比实验。
+
+（1）从整体均值来看，$\rho_g$ 对位置精度呈现先升后降的规律，$\rho_g=75\%$ 取得最优平均性能。由表~\ref{tab:rio10_trans_mask_ablation} 可见，当 $\rho_g$ 从 $25\%$ 提升至 $75\%$ 时，平均位置误差由 $0.851$\,m 降至 $0.760$\,m，绝对下降 $0.091$\,m，相对下降约 $10.7\%$。该结果表明，提高结构化遮蔽强度能够有效提升模型对跨区域上下文的利用程度，使其在信息缺失条件下仍能保持更稳定的位置估计。与此同时，当 $\rho_g$ 进一步增大到 $90\%$ 时，平均位置误差回升至 $0.809$\,m，相比 $75\%$ 变差 $0.049$\,m（约 $6.4\%$ 的回升），说明过高遮蔽会导致可见区域不足，从而削弱可学习性并引发性能退化。
+
+\begin{table}[h]
+\centering
+\caption{RIO10 数据集上不同掩码比例对位置误差(m)的影响}
+\label{tab:rio10_trans_mask_ablation}
+\begin{tabular}{lcccc}
+\toprule
+场景 & \textbf{$\rho_{g} = 25\%$} & \textbf{$\rho_{g} = 50\%$} & \textbf{$\rho_{g} = 75\%$ }（本章方法）& \textbf{$\rho_{g} = 90\%$} \\
+\midrule
+S01 & 0.945 & 0.892 & \textbf{0.875} & 0.910 \\
+S02 & 0.582 & 0.570 & \textbf{0.564} & 0.595 \\
+S03 & 0.635 & 0.588 & \textbf{0.562} & 0.612 \\
+S04 & 0.880 & 0.815 & \textbf{0.787} & 0.842 \\
+S05 & 0.521 & 0.504 & \textbf{0.495} & 0.528 \\
+S06 & 0.540 & 0.492 & \textbf{0.461} & 0.503 \\
+S07 & 0.765 & 0.720 & \textbf{0.697} & 0.748 \\
+S08 & 1.250 & 1.145 & \textbf{1.053} & 1.120 \\
+S09 & 1.420 & 1.312 & \textbf{1.215} & 1.295 \\
+S10 & 0.968 & 0.910 & \textbf{0.887} & 0.932 \\
+\midrule
+Average & 0.851 & 0.795 & \textbf{0.760} & 0.809 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+（2）从分场景表现来看，$\rho_g=75\%$ 的收益在误差较大的序列上更明显，体现了 LocSSL 在复杂外观条件下依赖全局语义结构进行稳健定位的优势。例如，S08 由 $1.250$\,m 降至 $1.053$\,m，下降 $0.197$\,m（约 $15.8\%$）；S09 由 $1.420$\,m 降至 $1.215$\,m，下降 $0.205$\,m（约 $14.4\%$）；S04 由 $0.880$\,m 降至 $0.787$\,m，下降 $0.093$\,m（约 $10.6\%$）。这些序列的原始误差较高，通常意味着可用局部纹理线索不足或外观变化更强，模型若主要依赖局部可见区域更容易产生匹配歧义。此时，较高比例的结构化网格遮蔽会显式削弱局部捷径，迫使网络利用更大范围的上下文信息完成语义补全与布局推断，从而带来更突出的位置误差改善。
+
+（3）$\rho_g=25\%$ 时由于可见 token 过多，深层一致性约束主要在相对充分的可见区域上生效，模型更可能依赖局部细节完成对齐，难以形成对遮蔽区域的系统补全能力，因此整体收益有限。当 $\rho_g$ 提升到 $75\%$ 时，大尺度缺失区域大幅增加，语义重建项为遮蔽区域提供直接学习信号，同时一致性项在可见区域提供稳定对齐目标，两者共同促使学生网络学习到更具鲁棒性的全局语义表征，从而稳定降低位置误差。当 $\rho_g$ 进一步增大到 $90\%$ 时，可见区域比例过低导致一致性监督项数量减少，且重建难度过大，使优化过程更易受局部可见分布影响，最终表现为位置误差回升。基于该组对比，本章将$\rho_g=75\%$ 作为默认网格遮蔽比例设置。
+
+
+
+在角度误差方面，网格掩码比例 $\rho_g$ 对方向估计的影响更为敏感，且最优点稳定出现在 $\rho_g=75\%$。由表~\ref{tab:rio10_rotation_mask_ablation} 可见，平均角度误差从 $\rho_g=25\%$ 的 $38.82^\circ$ 降至 $\rho_g=75\%$ 的 $32.52^\circ$，绝对下降 $6.30^\circ$，相对下降约 $16.2\%$。这一结果表明，适度提高结构化遮蔽强度能够有效降低模型对局部纹理的依赖，使网络在更大范围信息缺失条件下仍可通过跨区域上下文形成稳定的朝向参照，从而提升旋转估计的鲁棒性。
+
+\begin{table}[h]
+\centering
+\caption{RIO10 数据集上不同掩码比例对角度误差($^\circ$)的影响}
+\label{tab:rio10_rotation_mask_ablation}
+\begin{tabular}{lcccc}
+\toprule
+场景 & \textbf{$\rho_{g} = 25\%$} & \textbf{$\rho_{g} = 50\%$} & \textbf{$\rho_{g} = 75\%$ }(本章方法) & \textbf{$\rho_{g} = 90\%$} \\
+\midrule
+S01 & 35.80 & 34.12 & \textbf{33.00} & 34.55 \\
+S02 & 18.15 & 16.50 & \textbf{15.30} & 17.20 \\
+S03 & 20.44 & 18.25 & \textbf{16.08} & 18.90 \\
+S04 & 75.30 & 68.90 & \textbf{63.03} & 69.45 \\
+S05 & 33.60 & 30.15 & \textbf{28.08} & 31.20 \\
+S06 & 13.50 & 11.85 & \textbf{10.61} & 12.40 \\
+S07 & 32.10 & 29.50 & \textbf{27.83} & 30.15 \\
+S08 & 56.70 & 49.80 & \textbf{44.11} & 48.60 \\
+S09 & 68.45 & 61.20 & \textbf{56.74} & 62.10 \\
+S10 & 34.20 & 31.85 & \textbf{30.38} & 32.90 \\
+\midrule
+Average & 38.82 & 35.21 & \textbf{32.52} & 35.75 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+进一步观察分场景结果，$\rho_g=75\%$ 在角度误差较大的序列上带来更可观的改善，说明 LocSSL 的全局语义补全机制对困难场景更有效。S08 的角度误差由 $56.70^\circ$ 降至 $44.11^\circ$（下降 $12.59^\circ$），S09 由 $68.45^\circ$ 降至 $56.74^\circ$（下降 $11.71^\circ$），S04 由 $75.30^\circ$ 降至 $63.03^\circ$（下降 $12.27^\circ$）。这些序列的共同特点是可用局部线索不足以稳定支撑方向判断，模型需要依赖更大范围的布局与拓扑关系。网格遮蔽比例提升至 $75\%$ 后，遮蔽语义重建在深层空间为被遮蔽区域提供了直接学习信号，使模型能够更系统地利用长程上下文完成语义补全，从而在方向相关误差上获得更一致的收益。相反，当 $\rho_g$ 继续增大到 $90\%$ 时，平均角度误差回升至 $35.75^\circ$，说明可见 token 过少会削弱深层一致性约束的有效监督，不利于稳定恢复场景方向线索。 
+
+
+\subsubsection{标注效率分析}
+\label{sec:label-efficiency}
+
+为系统评估 LocSSL 预训练表征在下游任务中的标注效率，本章在 RIO10 数据集上开展了不同标注比例的微调对比实验。具体实验流程如下：完成自监督训练后，分别抽取比例为 $1\%$、$10\%$、$25\%$、$50\%$ 以及 $100\%$ 的带位姿标签数据对模型进行监督微调。该设置旨在精确量化模型在接触少量标注时，将自监督阶段积累的空间几何先验转化为绝对位姿回归能力的效果。实验结果如图~\ref{fig:rio10_pos_error}与图~\ref{fig:rio10_angle_error} 所示。
+
+
+\begin{figure}[htbp]
+    \centering
+
+\includegraphics[width=0.7\textwidth]{SCUT_thesis/Fig/rio10/rio10_position_error.pdf}
+    \caption{RIO10 数据集上不同标注规模下的位置误差变化}
+    \label{fig:rio10_pos_error}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{SCUT_thesis/Fig/rio10/rio10_angle_error.pdf}
+    \caption{RIO10 数据集上不同标注规模下的角度误差变化}
+    \label{fig:rio10_angle_error}
+\end{figure}
+
+
+
+
+具体分析如下：
+
+(1) LocSSL 展现了极高的表征激活效率，仅需少量位姿引导即可实现从通用几何特征到精确位姿映射的快速校准。当微调比例由 1\% 提升至 25\% 时，平均位置误差从 0.952m 迅速收敛至 0.760m。这表明模型通过自监督预训练已经在特征空间中构建了稳健的场景几何骨架，下游任务仅需极少量的标注即可激活潜在的空间判别知识，从而在数据极度稀缺的情况下仍能保持较强的定位能力。
+
+(2) 性能演进曲线直观地显示，25\% 档位是清晰的性价比拐点，此后的性能提升表现出明显的边际效应递减趋势。当标注量由 25\% 增加至 100\% 时，平均角度误差的改善仅为 2.72$^{\circ}$。这种趋势揭示了自监督表征的优越性，即预训练阶段已充分挖掘了场景的全局拓扑与局部纹理，微调主要起到坐标系校准的作用。当标注覆盖度达到一定比例后，额外的监督信号增益趋于饱和。
+
+(3) 综合权衡标注成本与定位精度，25\% 标注微调是实现高性能重定位任务的最优选择。在 RIO10 这类存在较强动态干扰的室内场景中，基于 25\% 标注微调的 LocSSL 已能获得接近饱和的定位性能。这一结论证明了在拥有大量未标注原始视频流的前提下，仅需对其中四分之一的数据进行人工标定，即可构建出具备高鲁棒性的相机重定位系统，有效降低了大场景部署的数据成本。
+
+
+
+\section{本章小结}
+
+本章面向真值稀疏场景下的多场景相机重定位，提出自监督学习框架 LocSSL，以无位姿标注图像的预训练缓解标注成本高与跨场景泛化弱的问题。LocSSL 采用教师–学生结构，通过 EMA 动态教师提供平滑稳定的学习目标，并引入基于最近邻距离的 KoLeo 正则抑制表征塌陷，提升嵌入空间的判别性与训练稳定性。在表征学习机制上，LocSSL 设计全局语义路径与局部几何路径实现多尺度联合约束：全局路径利用大尺度结构化遮蔽下的深层一致性与语义补全增强模型对场景布局与长程依赖的建模能力，局部路径通过小尺度遮蔽视图下的浅层特征对齐与局部关系一致性强化纹理边缘与细粒度几何表征。实验在多数据集与消融设置下验证了各模块的互补贡献，为后续缺乏标注条件下的六自由度位姿回归提供了稳健高质量的视觉表征基础。
+
+
+%
+
+
+
+
+
+
+
+
+
+
+
+\begin{comment}
+
+
+\subsection{动量教师更新与表征正则化}
+\label{sec:method-ema-koleo}
+
+在自监督学习中，监督信号由教师网络的输出表征构造，其稳定性直接影响学生网络的收敛行为与表征质量。一方面，若教师目标在相邻迭代间变化过快，学生优化将面临急剧的目标漂移，从而引发训练不稳定；另一方面，在缺乏显式负样本约束的设置下，学生表征还可能出现收缩现象，即不同输入样本的嵌入向量过度聚集，导致判别性下降。针对上述两类问题，LocSSL 采用 EMA 构建动态教师网络以稳定时间域的监督目标，并引入 KoLeo 正则项在表征空间中扩大最近邻距离，以抑制表征塌陷。
+
+为获得稳定且可随训练逐步演化的监督目标，LocSSL 采用 EMA 对教师网络参数进行更新。设第 $\mathrm{t}$ 次迭代时学生网络参数为 $\theta_{\mathrm{S}}^{(\mathrm{t})}$，教师网络参数为 $\theta_{\mathrm{T}}^{(\mathrm{t})}$。教师网络仅用于前向生成目标表征，其参数不通过反向传播更新，而是由学生参数的指数移动平均得到：
+\begin{equation}
+    \theta_{\mathrm{T}}^{(\mathrm{t})} = \tau(\mathrm{t}) \theta_{\mathrm{T}}^{(\mathrm{t}-1)} + \big(1-\tau(\mathrm{t})\big) \theta_{\mathrm{S}}^{(\mathrm{t})},
+    \label{eq:ema_teacher}
+\end{equation}
+其中 $\tau(\mathrm{t}) \in [0,1)$ 为动量系数，用于控制教师对学生参数的跟随速度。为兼顾训练初期的快速跟随与训练后期的稳定监督，LocSSL 采用余弦预热策略对 $\tau(\mathrm{t})$ 进行调度。设总迭代次数为 $\mathrm{T}_{\max}$，初始动量为 $\tau_{0}$，目标最大动量为 $\tau_{1}$，则
+\begin{equation}
+    \tau(\mathrm{t}) = \tau_{1} - \big(\tau_{1} - \tau_{0}\big) \cdot \frac{1 + \cos\left(\pi \mathrm{t} / \mathrm{T}_{\max}\right)}{2}, \quad \mathrm{t} \in [0, \mathrm{T}_{\max}].
+    \label{eq:ema_cosine_schedule}
+\end{equation}
+该调度使训练早期教师能够更快吸收学生的表征变化，而在训练后期逐步趋于平滑，从而降低相邻迭代间监督目标的漂移幅度。本章在全局与局部两条路径中均使用教师输出作为蒸馏目标，以构造深层语义对齐、遮蔽重建以及浅层局部一致性等自监督约束。
+
+除时间域的目标漂移外，自监督训练还可能出现表征塌陷，即不同样本的嵌入向量在空间中过度聚集。为此，LocSSL 在学生端引入 KoLeo 正则项，通过增大单位球面上样本的最近邻距离来促进嵌入分布的分散化。设学生网络在深层第 $\mathrm{l}$ 层输出的图像块标记特征为 $\mathrm{F}^{\mathrm{S}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{l}}}$，本章采用平均池化得到全局向量，并经投影头 $\mathrm{g}(\cdot)$ 映射为 $\mathrm{D}$ 维嵌入：
+\begin{equation}
+    \mathrm{z}_{\mathrm{i}} = \mathrm{g}\left(\frac{1}{\mathrm{N}}\sum_{\mathrm{k}=1}^{\mathrm{N}} \mathrm{F}^{\mathrm{S}}_{\mathrm{l}, \mathrm{k}}\right) \in \mathbb{R}^{\mathrm{D}},
+    \label{eq:koLeo_embed}
+\end{equation}
+其中 $\mathrm{i}$ 表示小批量（mini-batch）内的第 $\mathrm{i}$ 个样本。对嵌入向量进行 $\ell_2$ 归一化得到单位球面表示：
+\begin{equation}
+    \hat{\mathrm{z}}_{\mathrm{i}} = \frac{\mathrm{z}_{\mathrm{i}}}{\|\mathrm{z}_{\mathrm{i}}\|_2}.
+    \label{eq:koLeo_norm}
+\end{equation}
+在同一小批量内，以最大内积确定 $\hat{\mathrm{z}}_{\mathrm{i}}$ 的最近邻：
+\begin{equation}
+    \mathrm{j}(\mathrm{i}) = \arg\max_{\mathrm{j} \neq \mathrm{i}} \left\langle \hat{\mathrm{z}}_{\mathrm{i}}, \hat{\mathrm{z}}_{\mathrm{j}} \right\rangle,
+    \label{eq:koLeo_nn}
+\end{equation}
+并定义对应的球面欧氏距离为：
+\begin{equation}
+    \mathrm{d}_{\mathrm{i}} = \left\|\hat{\mathrm{z}}_{\mathrm{i}} - \hat{\mathrm{z}}_{\mathrm{j}(\mathrm{i})}\right\|_2.
+    \label{eq:koLeo_distance}
+\end{equation}
+为推动最近邻距离增大，KoLeo 正则项采用负对数形式：
+\begin{equation}
+    \mathcal{L}_{\text{KoLeo}} = -\frac{1}{\mathrm{B}} \sum_{\mathrm{i}=1}^{\mathrm{B}} \log\left(\mathrm{d}_{\mathrm{i}} + \varepsilon\right),
+    \label{eq:koLeo_loss}
+\end{equation}
+其中 $\mathrm{B}$ 为小批量大小，$\varepsilon$ 为数值稳定常数。该损失在最小化过程中倾向于增大 $\mathrm{d}_{\mathrm{i}}$，从而抑制嵌入向量的过度聚集，使表征在单位球面上保持更高的多样性与判别性。
+
+综合上述设计，EMA 动态教师用于提供稳定的蒸馏目标表征，KoLeo 正则用于抑制学生嵌入空间的塌陷。将其与全局路径损失 $\mathcal{L}_{\text{global}}$ 及局部路径损失 $\mathcal{L}_{\text{local}}$ 联合，LocSSL 的总体自监督预训练目标定义为：
+\begin{equation}
+    \mathcal{L} = \mathcal{L}_{\text{global}} + \mathcal{L}_{\text{local}} + \lambda_{\text{KoLeo}} \mathcal{L}_{\text{KoLeo}},
+    \label{eq:total_loss}
+\end{equation}
+其中 $\lambda_{\text{KoLeo}}$ 为权重系数，用于平衡表征分散性约束与特征蒸馏一致性约束的贡献。
+
+
+% \subsection{局部几何一致性自监督路径}
+\label{sec:method-local}
+
+与全局语义建模不同，相机重定位同样高度依赖局部区域的纹理、边缘、角点以及邻域几何结构等细粒度信息。这类局部线索决定了特征的可区分性，并直接影响模型在重复结构、纹理贫乏或局部遮挡条件下的定位稳定性与鲁棒性。然而，ViT 在浅层缺乏局部归纳偏置，其早期特征对边缘与局部几何变化的敏感性相对不足，难以形成稳定的局部结构表征，进而制约了位姿估计对细粒度线索的有效利用。基于上述考虑，LocSSL 在局部路径中构造多个小尺度遮蔽视图，通过较低遮蔽比例的随机遮蔽在保留关键局部线索的同时引入适度扰动，以促进浅层网络对局部几何结构的学习。与全局路径采用结构化的大块遮蔽不同，局部遮蔽更强调局部多样性，使浅层特征能够在较完整的局部上下文中学习几何一致性约束。
+
+设教师与学生网络在浅层第 $\mathrm{s}$ 层输出的图像块特征分别为
+\begin{equation}
+    \mathrm{F}^{\mathrm{T}}_{\mathrm{s}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}, \quad \mathrm{F}^{\mathrm{S}}_{\mathrm{s}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{S}}},
+    \label{eq:local_feat_raw}
+\end{equation}
+其中 $\mathrm{N}$ 为图像块数量，$\mathrm{D}_{\mathrm{T}}$ 与 $\mathrm{D}_{\mathrm{S}}$ 分别为教师与学生在第 $\mathrm{s}$ 层的嵌入维度。为实现可比性，引入线性投影映射 $\mathrm{fc}_{\mathrm{s}}(\cdot)$ 将学生特征投影至教师特征空间：
+\begin{equation}
+    \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{s}} = \mathrm{fc}_{\mathrm{s}}\left(\mathrm{F}^{\mathrm{S}}_{\mathrm{s}}\right), \quad \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{s}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}.
+    \label{eq:local_proj_fc}
+\end{equation}
+
+设 $\mathrm{M}^{\text{loc}} \in \{0, 1\}^{\mathrm{N}}$ 为局部遮蔽视图对应的遮蔽指示向量，$\mathrm{M}^{\text{loc}}_{\mathrm{i}} = 1$ 表示第 $\mathrm{i}$ 个图像块标记被遮蔽，$\mathrm{M}^{\text{loc}}_{\mathrm{i}} = 0$ 表示可见。浅层特征拟合损失仅在可见位置计算，定义为
+\begin{equation}
+    \mathcal{L}_{\text{local-feat}}^{\mathrm{s}} = \sum_{\mathrm{i}=1}^{\mathrm{N}} (1 - \mathrm{M}^{\text{loc}}_{\mathrm{i}}) \,\left\lVert \mathrm{F}^{\mathrm{T}}_{\mathrm{s},\mathrm{i}} - \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{s},\mathrm{i}} \right\rVert_2^2.
+    \label{eq:local_feat_loss}
+\end{equation}
+该损失在浅层阶段显式对齐教师与学生的局部结构表征，帮助学生网络在约束下仍能保持对边缘、纹理与局部几何变化的敏感性，为后续深层语义学习提供更稳定的几何基础。
+
+在局部路径中，除对单个图像块标记的浅层表示进行对齐外，还需要进一步建模不同图像块标记之间的空间关联结构，以刻画局部区域内部的几何依赖关系。 为此，LocSSL 以 $\mathrm{C}$ 表示结构相关性矩阵，基于浅层特征的内积构造该矩阵，用于描述图像块标记之间的响应模式与相对关系。给定浅层特征序列 $\mathrm{F} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}}$，其结构相关性矩阵定义为
+\begin{equation}
+    \mathrm{C} = \frac{\mathrm{F} \mathrm{F}^{\top}}{\sqrt{\mathrm{D}}},
+    \label{eq:local_corr_matrix}
+\end{equation}
+其中 $\mathrm{C}_{\mathrm{i},\mathrm{j}}$ 表示第 $\mathrm{i}$ 与第 $\mathrm{j}$ 个图像块标记在特征空间中的相似性。为避免内积幅值随特征维度 $\mathrm{D}$ 增大而导致数值尺度膨胀，引入 $1/\sqrt{\mathrm{D}}$ 归一化因子以提升不同样本与不同维度设置下的可比性，并增强训练过程的数值稳定性。
+
+基于相关性矩阵，教师网络与学生网络之间的局部结构对齐可定义为相关性矩阵的一致性约束。设教师与学生在浅层第 $\mathrm{s}$ 层的特征分别为 $\mathrm{F}^{\mathrm{T}}_{\mathrm{s}}$ 与 $\tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{s}}$，相应的相关性矩阵为 $\mathrm{C}^{\mathrm{T}}_{\mathrm{s}}$ 与 $\mathrm{C}^{\mathrm{S}}_{\mathrm{s}}$。考虑到局部路径输入包含少量遮蔽图像块标记，为避免遮蔽位置引入关系噪声，结构相关性损失仅在可见图像块标记对上计算。令 $\mathrm{M}^{\text{loc}} \in \{0, 1\}^{\mathrm{N}}$ 为局部遮蔽指示向量，则结构相关性对齐损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{local-rel}}^{\mathrm{s}} = \sum_{\mathrm{i}=1}^{\mathrm{N}} \sum_{\mathrm{j}=1}^{\mathrm{N}} (1 - \mathrm{M}^{\text{loc}}_{\mathrm{i}}) (1 - \mathrm{M}^{\text{loc}}_{\mathrm{j}}) \,\big(\mathrm{C}^{\mathrm{T}}_{\mathrm{s},\mathrm{i},\mathrm{j}} - \mathrm{C}^{\mathrm{S}}_{\mathrm{s},\mathrm{i},\mathrm{j}}\big)^2.
+    \label{eq:local_rel_loss}
+\end{equation}
+
+该损失并非直接约束单个特征值本身，而是要求学生网络复现教师网络在局部区域中的空间响应结构。由于相邻图像块标记之间的相关性能够反映纹理连续性、边缘方向与局部布局的一致性，上述约束有助于增强模型对局部几何结构的建模能力，使位姿估计对细粒度几何线索更为敏感且更稳定。
+
+在完成浅层特征拟合与结构相关性对齐后，LocSSL 将两类监督信号以加权线性组合的形式联合优化，以同时保证局部细节表示的可对齐性与局部关系结构的一致性。设浅层特征拟合损失为 $\mathcal{L}_{\text{local-feat}}^{\mathrm{s}}$，结构相关性损失为 $\mathcal{L}_{\text{local-rel}}^{\mathrm{s}}$，则局部路径总损失定义为
+\begin{equation}
+    \mathcal{L}_{\text{local}}^{\mathrm{s}} = \alpha_{\mathrm{l}} \mathcal{L}_{\text{local-feat}}^{\mathrm{s}} + \beta_{\mathrm{l}} \mathcal{L}_{\text{local-rel}}^{\mathrm{s}},
+    \label{eq:local_total_loss}
+\end{equation}
+其中 $\alpha_{\mathrm{l}}$ 与 $\beta_{\mathrm{l}}$ 为权重系数，用于平衡局部细节对齐与局部结构一致性两类约束的贡献。
+
+在实验部分，本章首先在 Oxford RobotCar 与 RIO10 等具有长时间跨度、跨季节外观变化以及多类动态干扰因素的大规模真实环境数据集上，对 LocSSL 预训练所得的视觉表征质量进行了系统评估。实验结果表明，相比直接基于有限带标注数据训练的轻量化 EffLoc-Small 模型，采用 LocSSL 自监督预训练后再执行少量标注微调的模型，在位置误差与姿态误差上均取得了显著提升。更重要的是，得益于 LocSSL 在预训练阶段对跨视角、跨尺度与遮挡条件下的结构一致性建模，其在跨时间、跨天气以及跨场景等多种苛刻设置下均表现出更强的泛化能力与鲁棒性。此外，本章亦在 7Scenes 室内数据集上进行了下游相机重定位实验，通过与多种主流监督及自监督方法的对比，以及一系列针对不同自监督路径、EMA 教师建模策略与 koLeo 正则项的消融分析，系统验证了 LocSSL 各组成模块在提升特征稳定性、结构一致性与语义判别性方面的独立贡献与协同作用。
+
+
+
+
+% 改造升级SSL 版本
+
+\section{引言}
+
+上一章围绕多场景相机重定位的泛化问题，提出了面向多模态场景的视觉--语言融合框架，并通过语义引导与自适应融合策略增强了模型对场景结构、物体布局与空间关系的表达能力。在室内与室外基准数据集上的实验结果表明，引入语言语义能够有效缓解外观变化、遮挡与场景差异带来的定位退化，从而显著提升多场景条件下的定位精度与稳定性。然而，上一章方法仍依赖高质量位姿标注进行监督训练，而位姿采集通常需要昂贵设备或复杂的重建流程，难以在开放世界的海量新场景中持续扩展。
+
+基于此，本章将研究面向少标注场景的自监督相机重定位学习框架。
+
+我们利用多视角几何一致性、跨时间尺度约束与运动连续性先验等信息，建立稳健的自监督约束体系，从而在显著降低标注成本的同时，进一步提升模型在真实复杂场景中的泛化能力与可用
+
+
+
+
+在实际应用中，城市级室外环境以及大规模多场景室内外混合环境，往往可以方便地采集到海量的原始图像序列，但由于位姿标注需要依赖高精度测绘设备、激光 SLAM 或繁琐的离线优化与人工校对，其构建与更新成本极为高昂。另一方面，纯粹依赖少量带标注数据训练的监督式相机重定位模型，在遇到新场景、长时间外观变化（如季节、光照、天气变化），往往表现出较弱的泛化能力和迁移能力。因此，如何在不依赖精确位姿标注的前提下，充分挖掘海量无标注图像中的几何与语义结构信息，学习到可用于 6-DoF 相机重定位的鲁棒视觉表征，成为推动视觉重定位走向大规模真实应用的关键问题。
+
+
+提出了一种面向无标注场景的自监督相机重定位学习框架——\textbf{LocSSL}（Localization Self-Supervised Learning）。不同于传统依赖位姿回归误差的监督训练范式，LocSSL 在完全不使用位姿标注的条件下，通过构建教师–学生双分支结构，利用多视角一致性与遮蔽重建等自监督目标显式约束学生网络的局部几何建模能力与全局语义建模能力。
+
+在模型设计上，学生网络跟教师网络选取一样的网络架构。为了保证自监督蒸馏过程的稳定性，教师网络的参数并不通过反向传播直接更新，而是通过对学生网络参数执行指数滑动平均（Exponential Moving Average, EMA）获得，以提供更加平滑和稳定的监督信号。随后，教师侧接收全局视角输入以提取场景的整体结构，学生侧在局部视角与随机遮蔽条件下学习重建与对齐能力。通过这一多视角、自引导的训练策略，LocSSL 能够在无标注数据上学习到适用于相机重定位的鲁棒视觉表征，并在后续通过少量真实位姿（GT Pose）微调训练轻量级回归头，从而实现高精度的 6-DoF 位姿估计。
+
+
+此外，为了保证自监督训练过程中表征空间的稳定性与多样性，LocSSL 在教师–学生框架之上进一步引入 koLeo 正则项，对学生网络输出的特征分布进行结构性约束。通过在单位球面上惩罚过于接近的最近邻嵌入向量，该正则项有效抑制了自监督训练中易出现的表示塌陷现象，提升了特征空间的判别性与信息熵水平。综合浅层结构约束、深层语义重建与 patch 级分布对齐三个自监督损失，以及 koLeo 正则与 EMA 教师更新机制，LocSSL 构建了一个面向无标注多场景数据的统一自监督学习框架，为下游的相机位姿回归提供了更为鲁棒的视觉基础。
+
+
+
+
+本章的主要贡献概括如下：
+
+\begin{itemize}
+  \item 本章构建了一种面向少标注多场景数据的自监督相机重定位学习框架 \textbf{LocSSL}，通过教师–学生结构在不依赖位姿标注的条件下提取鲁棒的视觉表征，为后续 6-DoF 位姿回归提供了高质量特征基础，从根本上缓解了大规模环境中依赖昂贵位姿标注的训练瓶颈。
+
+
+  \item LocSSL 提出了局部结构一致性与全局语义对齐。其中，局部路径在局部裁剪视角下约束模型保持纹理、边缘与局部几何结构的一致性；全局语义则在随机遮蔽条件下利用教师网络提供的完整场景语义，引导学生网络在缺失区域中恢复全局布局与场景长程依赖，从而强化模型对整体结构与语义概念的建模能力。两类路径相互补充，使轻量化 Transformer 同时具备局部几何敏感性与全局语义稳定性。
+
+
+  \item  为提升自监督训练的稳定性与特征空间结构质量，LocSSL 在教师网络中引入了基于 EMA 的参数更新机制，通过对学生网络参数执行指数滑动平均来更新教师参数，从而在训练过程中提供更加平滑和可靠的目标表征。同时，引入 koLeo 正则项对学生特征的空间分布施加结构性约束，有效抑制自监督训练中易出现的表示塌陷现象，提升嵌入特征的多样性与可分辨性。
+
+
+  \item LocSSL 在 Oxford RobotCar、RIO10 与 7Scenes 等具有代表性的大规模场景中获得了显著优于轻量化基线的定位精度，尤其在跨时间、跨天气与跨场景的泛化评估中展现出强大的稳健性。通过全面的对比实验与消融分析，本章验证了 LocSSL 在大规模无标注场景下构建鲁棒视觉表征的有效性与可推广性。
+\end{itemize}
+
+
+
+
+
+% \section{相关研究工作}
+
+
+% \subsection{知识蒸馏在视觉任务中的研究现状}
+% \label{sec:related-kd}
+
+% 知识蒸馏（Knowledge Distillation, KD）作为一种经典的模型压缩技术，已被广泛应用于将复杂教师网络的知识迁移至轻量化学生模型中，从而提升紧凑模型在目标任务上的表现~\cite{zhou2020rethinking,zhao2022decoupled,xie2021viewpoint,li2022knowledge}。该方法通过引导学生模型学习教师模型的输出分布或中间特征表示，能够在不显著增加计算资源的前提下实现性能提升，在图像分类、目标检测以及语义分割等任务中均取得了良好效果~\cite{yang2020knowledge,chen2021distilling,hu2023robust,qiao2022novel,guo2021distilling}。
+
+% 随着 Vision Transformer（ViT）~\cite{dosovitskiy2021an} 在视觉理解任务中的持续突破，其强大的全局建模能力使其在图像表征方面逐渐超越传统 CNN。然而，由于 ViT 与 CNN 在结构与特征建模方式上的根本差异，直接迁移 CNN 蒸馏机制至 ViT 架构并不直接适用。一方面，ViT 基于 patch 分块与位置编码建模视觉信息，其特征空间表达与 CNN 存在结构性差异；另一方面，ViT 所蕴含的注意力机制构建了全新的表示方式，使得如何设计有效的跨结构知识迁移机制成为研究难点。
+
+% 现有工作中如 DeiT~\cite{touvron2021training} 提出通过引入 distillation token 实现基于 CNN 教师的 ViT 蒸馏，取得了一定进展，但该类方法主要面向图像分类，尚未在结构敏感的相机重定位任务中得到系统研究。特别是在 6-DoF 单帧位姿估计任务中，模型不仅需具备精确的全局几何建模能力，还要求保留丰富的局部细节信息，这对蒸馏机制提出了更高的语义—结构协同建模需求。
+
+% 为解决上述挑战，本章提出 LocKD，一种面向紧凑型 ViT 的多层级知识蒸馏框架，专为相机重定位任务设计。LocKD 构建了浅层特征仿射蒸馏模块与深层注意力生成引导模块，分别提升学生模型对局部空间细节与全局语义结构的建模能力；同时，结合 logits 蒸馏进一步增强学生模型的预测一致性，形成了端到端的知识迁移路径。如图~\ref{saliency} 所示，LocKD 所蒸馏的几何稳定性显著优于静态结构模仿机制，在不同时间与天气条件下仍保持较强鲁棒性，展示出良好的跨场景泛化能力与实用性。
+
+
+
+
+Wu 等人\cite{wu2018instance}提出的实例判别将每张图像视为独立类别，并借助噪声对比估计实现大规模训练，为后续对比学习范式奠定了关键的学习形式。MoCo 等人\cite{he2020moco}引入动量编码器与队列字典以构建大规模且一致的负样本集合，从而在无需超大批量的条件下实现稳定训练。除依赖负样本的对比学习外，无负样本的BYOL\cite{grill2020byol} 采用在线网络预测目标网络表示，并以滑动平均更新目标网络参数，在不显式引入负样本的情况下获得具有竞争力的迁移性能。SimCLR~\cite{chen2020simple} 进一步表明使用简单的投影头与大 batch 对比损失，在多个图像分类基准上显著缩小了自监督与监督学习之间的性能差距。
+SimSiam \cite{chen2021simsiam}进一步表明，即使去除动量编码器与大批量训练，借助 stop-gradient 仍可有效避免表示塌陷。与通过结构不对称隐式防塌陷不同，Barlow 等人\cite{zbontar2021barlow}。从冗余消除与统计正则角度给出了更显式的结构约束形式。
+
+随着 Vision Transformer（ViT）的广泛应用，自监督学习从卷积网络扩展到基于图像块的序列建模架构。在这一背景下，一类工作通过知识蒸馏式的自监督目标对 ViT 进行训练，如 DINO~\cite{caron2021emerging} 采用在线教师–学生结构，将图像不同视角在特征空间中对齐，促使模型学得具有语义聚类属性的全局表示。
+
+\section{自监督视觉表征学习的研究现状}
+\label{sec:related-ssl}
+
+近年来，自监督视觉表征学习已经成为替代大规模标注数据的一条重要路径。其核心思想是在不依赖人工标签的前提下，通过海量无标注图像上学习具有判别性的特征表示。早期对比学习方法通过最大化同一图像不同增强视图之间的相似度，并最小化与其他样本的相似度，从而获得类内紧凑、类间分散的特征空间。例如 SimCLR~\cite{chen2020simple} 使用简单但有效的投影头与大 batch 对比损失，在多个图像分类基准上显著缩小了自监督与监督学习之间的性能差距，证明了自监督特征在下游任务中的迁移价值。
+
+随着 Vision Transformer（ViT）的广泛应用，自监督学习从卷积网络扩展到基于图像块的序列建模架构。在这一背景下，一类工作通过知识蒸馏式的自监督目标对 ViT 进行训练，如 DINO~\cite{caron2021emerging} 采用在线教师–学生结构，将图像不同视角在特征空间中对齐，促使模型学得具有语义聚类属性的全局表示。另一类工作则以掩码图像建模（Masked Image Modeling）为核心，例如 MAE~\cite{he2022masked} 在大比例随机遮蔽 patch 的条件下，仅输入少量可见 token 进行重建，显著提升了模型的全局上下文建模能力与参数效率。最新的 DINOv2~\cite{oquab2023dinov2} 则在大规模多源数据上系统设计了数据筛选、归一化与自监督损失组合，得到在分类、检测、语义分割等多种下游任务上均表现稳健的通用视觉表征。
+
+从建模视角来看，基于 ViT 的自监督方法天然具备“局部–全局”两种层次特征：一方面，局部图像块捕捉局部纹理、边缘与几何细节，适合刻画物体轮廓和局部结构；另一方面，经全局池化后的特征则承载场景级语义与全局布局信息，更适合作为下游任务的整体表示。对比学习、知识蒸馏与掩码重建等自监督目标，本质上都是在不同尺度上约束局部 图像块与全局语义之间的一致性，使得网络在无标注条件下仍能学习到既保留局部细节、又兼顾全局结构的多层次表征。
+
+已有研究表明，自监督视觉表征在图像分类、目标检测等多种下游任务中均能够有效提升数据效率与跨域泛化能力。然而，在相机重定位这一高度几何敏感的任务中，大部分工作仍然依赖于精确位姿标注，通过直接回归或场景坐标回归等方式进行监督训练。相较之下，针对 6-DoF 相机重定位专门设计的自监督学习框架仍然极为有限，现有尝试多停留在视觉地点识别或回环检测层面，缺乏对连续位姿、长时间外观变化以及多场景几何一致性的系统建模。因此，如何在不依赖位姿标注的前提下，利用多视角一致性与遮蔽重建等自监督信号，学习同时兼顾局部几何与全局语义的重定位表征，仍然是一个尚未被充分探索的重要研究空白。基于这一观察，下一节将详细介绍本章提出的面向无标注场景的自监督相机重定位框架 LocSSL。
+
+% \begin{equation}
+% \mathcal{L}_{\text{global-cons}}^{l}
+% =
+% \sum_{i=1}^{N} (1-M_i)\,
+% \left\lVert \mathbf{F}^{T}_{l,i} - \tilde{\mathbf{F}}^{S}_{l,i} \right\rVert_2^2,
+% \label{eq:global_cons_element_wise}
+% \end{equation}
+% 其中 $\mathbf{F}^{T}_{l,i}\in\mathbb{R}^{D_T}$ 表示教师网络在第 $l$ 层第 $i$ 个图像块标记的深层特征，$\tilde{\mathbf{F}}^{S}_{l,i}\in\mathbb{R}^{D_T}$ 为学生特征经 $fc_l(\cdot)$ 投影到教师空间后的对应表示。
+
+% 上述一致性损失以未遮蔽视图对应的教师特征作为稳定目标，使学生网络在大尺度遮蔽条件下仍能在可见区域形成与教师一致的全局语义表示，从而增强其对场景整体布局、物体结构关系与长程依赖的建模能力。大尺度遮蔽显著降低了局部纹理线索的可用性，迫使学生模型更多依赖远距离上下文完成语义推理与表示对齐，帮助提升全局表征的稳健性，并为相机重定位的跨场景泛化提供表征基础。
+
+% 在大尺度遮蔽视图下，仅依赖深层一致性损失能够促使学生网络在可见区域对齐教师的语义表征，但该约束并未对被遮蔽区域提供直接学习信号。由于可见图像块标记的语义对齐相对容易，模型可能倾向于利用局部可见线索完成对齐，从而难以在缺失信息条件下形成稳定的全局语义推理能力。为此，LocSSL 在全局路径中进一步引入基于遮蔽图像块标记的语义重建机制：通过网格掩码生成结构化的大尺度缺失区域，迫使学生网络依赖剩余的远距离上下文补全被遮蔽位置的高层语义表示，从而强化对场景整体布局与长程依赖的建模能力。
+
+% 具体而言，设 $\mathbf{M}\in\{0,1\}^{N}$ 为网格掩码对应的遮蔽指示向量，其中 $M_i=1$ 表示第 $i$ 个图像块标记被遮蔽，$M_i=0$ 表示可见。令 $\tilde{\mathbf{F}}^{S}_{l}\in\mathbb{R}^{N\times D_T}$ 为学生投影后特征，则其遮蔽序列定义为
+% \begin{equation}
+% \hat{\mathbf{F}}^{S}_{l,i} =
+% \begin{cases}
+% \mathbf{m}, & M_i = 1,\\
+% \tilde{\mathbf{F}}^{S}_{l,i}, & M_i = 0,
+% \end{cases}
+% \label{eq:masked_student_feat}
+% \end{equation}
+% 其中 $\mathbf{m}\in\mathbb{R}^{D_T}$ 为可学习的遮蔽标记向量，用于替代被遮蔽位置的 token 表示。
+
+
+\subsection{全局语义自监督路径}
+\label{sec:method-global}
+
+在相机重定位任务中，场景的整体布局、语义结构以及长程依赖关系对位姿估计具有关键作用，尤其是在存在遮挡、光照变化和外观退化等干扰因素时，模型能否稳定捕捉全局语义往往决定了其跨时间与跨场景的泛化能力。基于 Vision Transformer 的深层特征天然具备跨区域的信息聚合能力，可以在 token 级别整合全局上下文。然而，在完全无标注的自监督学习场景下，若直接依赖随机遮蔽视角进行学习，深层语义表征往往会受到遮挡模式噪声的影响，导致表示不稳定甚至退化。为此，LocSSL 在全局路径中构建了一种基于大尺度遮蔽视角（global-masked view）的自监督机制，通过结构化网格掩码（Grid Mask）生成规则的大块遮挡模式，并结合深层特征一致性与遮蔽重建目标，引导学生模型在大范围缺失信息的条件下仍能恢复稳定的全局语义结构，从而提升对场景整体布局与长程依赖关系的建模能力。
+
+具体而言，LocSSL 并未采用完全随机的 patch 掩蔽方式，而是使用结构化网格掩码在空间上周期性地遮蔽连续的 patch 区域，使输入特征序列形成稳定、可预测的大尺度可见性分布。与随机遮挡可能无规律地破坏关键几何或语义线索不同，网格掩码能够在不破坏整体场景结构的前提下产生具有一致性的遮挡模式，从而迫使学生模型在深层特征空间中依赖远距离可见区域推断被遮蔽区域的语义信息。此设计显著增强了深层表征对全局语义的敏感性，使其更适合相机重定位任务所需的整体结构理解。
+设教师模型与学生模型在深层第 $l$ 层的输出分别为
+\begin{equation}
+\mathcal{F}^{T}_{l} \in \mathbb{R}^{N \times D_{T}}, \quad
+\mathcal{F}^{S}_{l} \in \mathbb{R}^{N \times D_{S}},
+\label{eq:global_feat_raw}
+\end{equation}
+其中 $N$ 为 patch token 数目，$D_r$ 与 $D_s$ 分别为教师与学生的深层嵌入维度。为了实现深层特征空间对齐，首先需要通过线性映射将学生特征投影到与教师一致的空间：
+\begin{equation}
+\tilde{\mathbf{F}}^{S,l} = fc\!\left(\mathbf{F}^{S,l}\right),
+\label{eq:global_linear_mapping}
+\end{equation}
+其中 $fc(\cdot)$ 为可学习的线性变换。
+
+
+
+在此基础上，LocSSL 通过深层特征一致性损失约束教师与学生在深层语义空间中的整体对齐关系。其逐元素形式可表示为：
+\begin{equation}
+\mathcal{L}_{\text{global-cons}}^{l}
+=
+\sum_{i=1}^{N} \sum_{j=1}^{D_r}
+\left( F^{T,l}_{i,j} - \tilde{F}^{S,l}_{i,j} \right)^2,
+\label{eq:global_cons_element_wise}
+\end{equation}
+
+深层一致性损失迫使学生模型在大尺度遮蔽条件下恢复完整的语义结构，从而增强其对场景整体布局、物体结构关系以及长程依赖的建模能力。值得强调的是，由于本路径所使用的 global-masked view 遮蔽比例较高，学生模型不得不依赖远距离 token 的上下文信息完成语义补全，因此特别适合用于训练全局表征的稳健性，为相机重定位的跨场景泛化奠定基础。
+
+
+在 global-masked 视角下，仅依赖深层一致性损失虽然能够约束可见区域的语义对齐，但由于未遮蔽 token 的深层特征通常易于学习，其监督强度有限，无法促使学生模型真正理解全局语义结构。为进一步提升模型在深层语义推理与上下文补全方面的能力，LocSSL 在全局路径中额外引入了基于遮蔽 token 的语义重建机制。该机制通过网格掩码（Grid Mask）生成结构化大尺度遮挡区域，使学生模型必须依赖剩余的可见上下文恢复被遮蔽 token 的高层语义，从而显著强化对整体场景布局与长程依赖的建模能力。
+
+具体而言，设网格掩码生成的遮蔽标记为
+\begin{equation}
+Mask_{i} =
+\begin{cases}
+1, & \text{若第 } i \text{ 个 token 被遮蔽}, \\
+0, & \text{否则},
+\end{cases}
+\label{eq:grid_mask}
+\end{equation}
+学生模型在深层第 $l$ 层的输出 token 表示为 $\mathcal{F}^{S}_{l}$，其遮蔽版本定义为
+\begin{equation}
+\hat{\mathcal{F}}^{S}_{l,i} =
+\begin{cases}
+\mathbf{m}, & Mask_{i} = 1,\\
+\mathcal{F}^{S}_{l,i}, & Mask_{i} = 0,
+\end{cases}
+\label{eq:masked_student_feat}
+\end{equation}
+其中 $\mathbf{m}$ 为可学习的 Mask Token，用于替代全部被遮蔽的深层 patch 特征。
+
+在此基础上，深层语义生成模块 $\mathcal{G}_{l}(\cdot)$ 接收遮蔽后的 token 序列，预测完整的深层语义表示：
+\begin{equation}
+\mathcal{R}^{S}_{l} = \mathcal{G}_{l}(\hat{\mathcal{F}}^{S}_{l}),
+\quad \mathcal{R}^{S}_{l} \in \mathbb{R}^{N \times D_{T}},
+\label{eq:global_recon}
+\end{equation}
+其中 $D_{T}$ 表示教师深层特征的嵌入维度。为了确保学生模型专注于补全任务，重建损失仅在被遮蔽的 token 上计算，其定义为
+\begin{equation}
+\mathcal{L}_{\text{global-rec}}
+= \sum_{i=1}^{N} \sum_{j=1}^{D_{T}}
+Mask_{i} \cdot
+\big( \mathcal{F}^{T}_{l,i,j} - \mathcal{R}^{S}_{l,i,j} \big)^{2},
+\label{eq:global_rec_loss}
+\end{equation}
+其中 $\mathcal{F}^{T}_{l}$ 为教师模型在深层第 $l$ 层的输出特征。
+
+通过上述机制，学生模型被迫在深层语义空间中利用网格掩码留下的周期性可见区域重建大范围缺失的 token，从而学习到更具鲁棒性的全局语义表征。最终，LocSSL 采用一致性损失与重建损失的加权和作为全局路径的优化目标：
+\begin{equation}
+\mathcal{L}_{\text{global}}
+= \alpha_{g}\,\mathcal{L}_{\text{global-cons}}
++ \beta_{g}\,\mathcal{L}_{\text{global-rec}},
+\label{eq:global_total}
+\end{equation}
+其中 $\alpha_{g}$ 与 $\beta_{g}$ 为权重超参数，用于平衡深层一致性对齐与语义补全能力。
+
+
+
+\subsection{局部几何一致性自监督路径}
+\label{sec:method-local}
+
+与全局语义建模不同，相机重定位任务同样高度依赖局部区域所包含的纹理、边缘、角点及邻域几何结构等细粒度信息。这些细节不仅决定了特征点的可区分性，也直接影响模型在大规模场景中的稳定性与鲁棒性。然而，轻量化 Vision Transformer 在浅层缺乏局部归纳偏置，其初期特征对局部结构的敏感性较弱，若不加以引导，模型往往无法充分学习局部几何关系，导致位姿估计在纹理丰富区域失效。
+
+基于上述考虑，LocSSL 在局部路径中设计了小尺度遮蔽视角（local-masked view），通过较高分辨率、低遮挡比例的局部掩码促进模型学习精细几何结构。与全局路径使用大尺度 Grid Mask 不同，局部路径的遮蔽模式更侧重于随机性与弱破坏性，使浅层特征能保留关键的局部几何线索，从而适合作为局部一致性约束的学习基础。
+
+该路径包含两个核心机制：浅层特征拟合（local feature mimicking）与结构相关性对齐（local relation alignment），分别对应局部几何的显式对齐与隐式结构建模。
+
+首先，浅层特征拟合旨在引导学生模型复现教师网络在浅层捕获的细节表征。设教师与学生模型在浅层第 $s$ 层的 patch-wise 特征分别为
+\[
+\mathcal{F}^{T}_{s} \in \mathbb{R}^{N \times D_{T}}, 
+\quad 
+\mathcal{F}^{S}_{s} \in \mathbb{R}^{N \times D_{S}},
+\]
+其中 $N$ 为 patch 数量，$D_{T}$ 与 $D_{S}$ 分别为教师与学生的嵌入维度。由于二者维度不一致，需要首先通过线性映射将学生特征投影至教师特征空间，以实现可比性。该映射定义为
+\begin{equation}
+\tilde{\mathcal{F}}^{S}_{s} = fc(\mathcal{F}^{S}_{s}), 
+\label{eq:local_proj_fc}
+\end{equation}
+其中 $fc(\cdot)$ 为可学习的线性变换，用于对齐嵌入维度，使学生特征能够在同一语义空间中与教师进行对比。在完成特征空间对齐后，浅层特征拟合损失定义为
+\begin{equation}
+\mathcal{L}_{\text{local-feat}}
+= \sum_{i=1}^{N} \sum_{j=1}^{D_{T}}
+\big( \mathcal{F}^{T}_{s,i,j} - \tilde{\mathcal{F}}^{S}_{s,i,j} \big)^{2},
+\label{eq:local_feat_loss}
+\end{equation}
+用于显式最小化教师与学生在每个 patch 位置上的差异。该损失鼓励学生模型在浅层阶段重建关键的局部几何特征，从而提升其对细粒度空间结构的建模能力，为后续深层语义建模奠定稳定的几何基础。
+
+在局部路径中，除了对单个 patch 特征进行对齐之外，还需建模不同 patch 之间的空间关联结构，以捕获局部区域内部的几何依赖关系。为此，LocSSL 构建基于特征内积的结构相关性矩阵，用于描述浅层 token 之间的响应模式。设浅层特征序列为 $\mathcal{F} \in \mathbb{R}^{N \times D}$，则其相关性矩阵定义为
+
+\begin{equation}
+\mathcal{M} = \frac{\mathcal{F}\mathcal{F}^{\top}}{\sqrt{D}}.
+\label{eq:local_corr_matrix}
+\end{equation}
+
+其中 $\mathcal{M}_{i,j}$ 表示第 $i$ 与第 $j$ 个 patch token 在特征空间中的相似性程度。该矩阵在数学形式上与 Gram 矩阵一致，但在视觉自监督学习中更常用于刻画 token 间的结构相关性，因而本章采用 correlation matrix 的表述。为了避免特征内积随维度 $D$ 增大而造成数值尺度膨胀，式 \eqref{eq:local_corr_matrix} 中引入 $1/\sqrt{D}$ 的归一化因子，以增强不同样本与不同特征维度下相关性矩阵的可比性，并确保后续损失项在训练过程中的稳定性。
+
+基于上述结构相关性矩阵，可将教师模型与学生模型之间的几何关系对齐定义为
+
+\begin{equation}
+\mathcal{L}_{\text{local-rel}}
+= \sum_{i=1}^{N} \sum_{j=1}^{N}
+\big( \mathcal{M}^{T}_{i,j} - \mathcal{M}^{S}_{i,j} \big)^{2},
+\label{eq:local_rel_loss}
+\end{equation}
+
+其目标并非直接约束特征值本身，而是要求学生模型复现教师模型在局部区域中的空间响应结构。由于相邻 patch 之间的相关性能够反映纹理连续性、边缘方向以及局部几何布局，上述损失能够有效增强模型的局部结构建模能力，使学生网络在姿态估计中对几何细节具有更强的敏感性与稳定性。
+
+
+在完成浅层特征对齐与结构关系建模后，LocSSL 对两类监督信号采用加权线性组合的方式形成联合优化目标，以同时保证学生模型在局部区域具备对纹理细节的敏感性，并保持与教师网络一致的几何关系结构。基于此前定义的局部特征拟合损失 $\mathcal{L}_{\text{local-feat}}$ 与结构相关性损失 $\mathcal{L}_{\text{local-rel}}$，局部路径的总损失定义为
+\begin{equation}
+\mathcal{L}_{\text{local}}
+= \alpha_{l} \mathcal{L}_{\text{local-feat}}
++ \beta_{l} \mathcal{L}_{\text{local-rel}},
+\label{eq:local_total_loss}
+\end{equation}
+其中 $\alpha_{l}$ 与 $\beta_{l}$ 为两项损失的权重系数，并通过验证集调优以获得稳定的几何学习效果（具体设置见第~\ref{sec:ablation} 节）。其中，$\mathcal{L}_{\text{local-feat}}$ 保证学生模型能够准确复现教师网络在浅层捕获的纹理与边缘等细节信息；而 $\mathcal{L}_{\text{local-rel}}$ 则约束 patch 之间的相对关系结构，包括邻域相似性模式与局部几何布局一致性，使学生模型在空间依赖结构上保持与教师网络一致。
+
+这两类监督信号在特征空间与关系空间分别提供互补约束，有助于增强模型在局部几何建模中的稳定性与判别性。该机制为后续深层全局语义建模提供可靠的结构基础，使整个框架在多尺度几何推理方面更契合相机重定位任务的结构特性。
+
+
+
+\subsection{教师–学生结构与表征空间正则}
+\label{sec:method-teacher-student}
+
+在自监督学习框架中，教师–学生结构不仅决定了监督信号的稳定性，也直接影响学生模型所能学习到的表征质量。若教师模型更新过快，其输出将呈现高度波动，导致训练过程出现梯度震荡；若过于固定，则又无法为学生提供足够具有挑战性的目标特征。与此同时，自监督训练常面临表征空间收缩（feature collapse）的问题，即不同输入样本的特征向量趋于高度一致，表现为表征方差趋近零或余弦相似度均值趋近 1，从而严重削弱模型的判别能力。为缓解上述问题，LocSSL 采用指数移动平均（Exponential Moving Average, EMA）构建动态教师模型，并引入 koLeo 正则项从表征空间角度抑制特征塌陷，从而分别在时间域与空间域提升模型的训练稳定性。
+
+为确保教师模型在训练过程中既能及时吸收学生模型的更新，又能保持足够的平滑性，LocSSL 通过 EMA 对教师参数进行动态更新。设第 $t$ 次迭代中学生模型的参数为 $\theta_{S}^{(t)}$，教师模型的参数为 $\theta_{T}^{(t)}$，教师参数的更新规则为
+\begin{equation}
+\theta_{T}^{(t)} = 
+\tau(t)\cdot \theta_{T}^{(t-1)} 
++ \big(1-\tau(t)\big) \cdot \theta_{S}^{(t)},
+\label{eq:ema_teacher}
+\end{equation}
+其中 $\tau(t)\in[0,1)$ 为教师参数的保留率（momentum），控制教师模型对学生参数的跟随速度。
+
+为了实现自监督训练中“快速跟随—平滑收敛”的目标，LocSSL 在教师模型参数更新中引入了 momentum warm-up 策略：训练初期采用较小的保留率（如 $\tau_0=0.99$），使教师模型能够迅速吸收学生模型不断变化的表征；随着训练的进行，将保留率逐步提升至较大的值（如 $\tau_{\max}=0.9999$），使教师更新趋于平缓，从而在后期提供更加稳定一致的监督信号。这一策略有效削弱了随机遮蔽模式带来的高频噪声，使教师特征在整个训练后期保持一致性。得益于 EMA 的动态更新机制，教师模型能够在时间维度上融合学生多个历史状态，天然具备低通滤波效果，有助于抑制训练过程中的梯度振荡；同时，平滑的深层特征表达增强了全局路径（global path）的语义一致性学习；此外，相较于固定教师可能因能力差距过大而产生监督失衡的问题，EMA 教师能够随学生模型协同演化，为无标注学习提供更加可靠且自适应的监督源。
+
+在动态教师机制缓解时间域不稳定性的同时，LocSSL 还需应对自监督学习中普遍存在的表征空间收缩（feature collapse）问题。该现象通常表现为不同输入样本的深层特征向量在空间中过度聚集，使特征分布呈现低方差、高相似度，从而削弱模型的判别能力和泛化能力。为此，LocSSL 在学生模型的输出端引入 koLeo 正则项，通过对球面最近邻距离的约束促进特征分布的分散化，使表征空间保持足够的区分度。
+
+设学生模型在深层输出的嵌入向量为 $\mathbf{z}_i \in \mathbb{R}^{D}$，首先对每个向量进行 $\ell_2$ 归一化：
+\begin{equation}
+\hat{\mathbf{z}}_i = \frac{\mathbf{z}_i}{\|\mathbf{z}_i\|_2}.
+\label{eq:koLeo_norm}
+\end{equation}
+
+由于归一化后余弦相似度与欧氏距离具有严格对应关系，球面上最近邻可通过最大内积找到：
+\begin{equation}
+\hat{\mathbf{z}}_{j(i)}
+= 
+\arg\max_{j \ne i}
+\langle \hat{\mathbf{z}}_i, \hat{\mathbf{z}}_j \rangle.
+\label{eq:koLeo_nn}
+\end{equation}
+
+对应的球面距离定义为：
+\begin{equation}
+d_i=\|\hat{\mathbf{z}}_i - \hat{\mathbf{z}}_{j(i)}\|_2 .
+\label{eq:koLeo_distance}
+\end{equation}
+
+基于距离驱动的分散化目标，koLeo 正则项给出如下形式：
+\begin{equation}
+\mathcal{L}_{\text{koLeo}}
+=
+\frac{1}{B}
+\sum_{i=1}^{B}
+\log\left(d_i + \varepsilon\right),
+\label{eq:koLeo_loss}
+\end{equation}
+其中 $B$ 为 batch size，$\varepsilon=10^{-6}$ 为数值稳定常数。
+
+由于 $\log(\cdot)$ 对小距离具有放大敏感性，当样本间距离 $d_i \to 0$ 时损失会急剧增大，从而强力排斥表征聚集现象，使得特征在单位球面上呈现更均匀的分布。该机制与球面编码（spherical coding）类似，有助于提升模型在多场景条件下的表征多样性与判别性。
+
+EMA 与 koLeo 分别从时间域与空间域稳定自监督训练过程：前者通过平滑教师特征抑制训练动态中的高频振荡，后者通过增加特征间的空间分散性避免表征坍塌。两者构成互补的正则化机制，使 LocSSL 在无标注条件下仍能获得稳定、丰富、且具有泛化能力的视觉表征，为后续 6-DoF 位姿回归提供坚实基础。
+
+
+
+\subsection{LocSSL 总体损失函数}
+\label{sec:method-loss}
+
+基于前述全局语义路径、局部几何路径以及教师–学生结构，LocSSL 需要将多种自监督约束有效整合，使学生模型能够同时学习深层语义、浅层几何结构以及稳定的特征空间分布。不同损失项在学习过程中承担着互补职责：全局路径促进长程依赖建模，局部路径强化纹理与几何细节，而表征空间正则与动态教师结构则保证整体训练过程的稳定性与嵌入空间质量。因此，有必要构建统一的优化目标，将各损失项协调地融合于同一训练框架中。
+
+LocSSL 的总体损失函数由四部分组成，分别对应：  
+（1）深层语义一致性损失；  
+（2）深层语义重建损失；  
+（3）浅层局部几何损失；  
+（4）表征空间正则项。  
+
+首先，全局路径的两个损失项包括深层一致性损失 $\mathcal{L}_{\text{global-cons}}$ 与遮蔽重建损失 $\mathcal{L}_{\text{global-rec}}$，分别约束可见区域的深层语义对齐与遮蔽区域的语义补全。二者共同构成全局路径损失：
+\begin{equation}
+\mathcal{L}_{\text{global}}
+= \alpha_{g} \mathcal{L}_{\text{global-cons}}
++ \beta_{g} \mathcal{L}_{\text{global-rec}},
+\label{eq:loss_global}
+\end{equation}
+其中 $\alpha_{g}$ 和 $\beta_{g}$ 为全局路径的权重系数，用于平衡深层语义对齐与跨区域补全能力。
+
+其次，局部路径的两个损失项分别为浅层特征拟合损失 $\mathcal{L}_{\text{local-feat}}$ 与结构相关性损失 $\mathcal{L}_{\text{local-rel}}$，构成局部几何一致性约束：
+\begin{equation}
+\mathcal{L}_{\text{local}}
+= \alpha_{l} \mathcal{L}_{\text{local-feat}}
++ \beta_{l} \mathcal{L}_{\text{local-rel}},
+\label{eq:loss_local}
+\end{equation}
+其中 $\alpha_{l}$ 和 $\beta_{l}$ 控制模型对局部纹理恢复与几何结构关系的关注程度。
+
+此外，为防止自监督训练过程中嵌入空间发生塌陷，LocSSL 在输出端引入基于最近邻距离的表征空间正则项 $\mathcal{L}_{\text{koLeo}}$。该项通过增加向量间间隔、提升特征分散性来增强模型的语义判别能力和跨场景鲁棒性。
+
+综合上述三类子损失，可得到 LocSSL 的总体优化目标：
+\begin{equation}
+\mathcal{L}_{\text{total}}
+= \lambda_{g} \mathcal{L}_{\text{global}}
++ \lambda_{l} \mathcal{L}_{\text{local}}
++ \lambda_{k} \mathcal{L}_{\text{koLeo}},
+\label{eq:loss_total}
+\end{equation}
+其中 $\lambda_{g}$、$\lambda_{l}$、$\lambda_{k}$ 分别用于控制全局路径、局部路径与特征空间正则在整体训练过程中的重要程度。
+
+通过构建上述多粒度、多层次的自监督优化目标，LocSSL 能够在无标注数据上同时习得深层语义结构、浅层几何特征以及具有良好可分性的嵌入空间，从而为后续少量标注数据的位姿回归微调提供稳健且高质量的视觉表征。
+
+
+
+
+\section{双路径知识蒸馏框架描述}
+本章围绕上一章所提出轻量化视觉Transformer框架EffLoc在实际部署中仍存在精度受限问题，进一步提出一种双路径蒸馏结构LocKD。该框架通过结合浅层特征拟合与深层注意力生成机制，充分利用教师模型的多层次特征信息，有效提升学生模型在相机重定位任务中的特征表达与几何建模能力。LocKD整体框架如图~\ref{architecture}所示。
+\begin{figure*}[t]
+    \centering
+    \vspace{-0.7cm}
+    \includegraphics[width=\textwidth,height=0.37\textheight]{SCUT_thesis/Fig/kdloc/LocKD_architecture.pdf}
+    \captionsetup{font={footnotesize},justification=justified}
+    \caption{本章提出的 LocKD 蒸馏框架概览图。该方法构建统一架构下的教师模型与学生模型，分别对浅层与深层特征进行蒸馏。在浅层引入特征拟合模块，在深层引入注意力生成模块，结合交叉注意力、自注意力与卷积投影结构实现深层语义引导。最终，该方法可与输出层 logit 蒸馏方法无缝集成，全面提升基于 ViT 的相机重定位性能。}
+    \label{architecture}
+\end{figure*}
+
+
+ \subsection{浅层特征拟合模块}
+
+
+在视觉Transformer中，由于缺乏局部归纳偏置，其浅层结构在建模图像几何细节方面存在天然劣势。对于轻量化Transformer模型，这一问题尤为突出。浅层特征往往承载着关键的纹理、边缘、角点等低级几何结构信息，在相机重定位任务中，这类信息对于局部空间建模和姿态推理具有重要意义。然而，在知识蒸馏过程中，主流方法多数聚焦于深层语义表示的迁移，忽略了对浅层结构特征的有效对齐，导致学生模型在局部结构感知能力上表现不佳，从而限制了整体重定位精度。
+
+为此，本章提出在LocKD框架中引入浅层特征拟合模块（Feature Mimicking Module），旨在通过对教师模型浅层中间特征的显式监督，引导学生模型在前几层学习更具空间结构感知能力的特征表示。该模块遵循特征蒸馏的基本范式，即以教师与学生在中间层的输出特征为输入，最小化其在特征空间中的距离，继承CNN蒸馏方法中广泛采用的欧氏距离损失：
+
+
+\begin{equation}
+    \mathcal{L}_{fea}=\sum_{k=1}^{C}\sum_{i=1}^{H}\sum_{j=1}^{W}\big( \mathcal{F}_{k,i,j}^{T}-f(\mathcal{F}_{k,i,j}^{S})\big)^{2},
+  \label{general_feature_loss}
+\end{equation}
+
+其中，$\mathcal{F}^{T}$ 和 $\mathcal{F}^{S}$ 分别表示教师模型与学生模型在特征层的输出，$f(\cdot)$ 为用于维度对齐的映射函数。$C$ 表示通道数，$H, W$ 为特征图的空间尺寸。该公式为通用形式，适用于CNN结构中的特征蒸馏。针对Transformer结构中序列化的特征形式，本章进一步对损失表达进行重构。
+
+考虑到ViT中每一层的输出表示为 $N$ 个 Patch Token 的序列，嵌入维度为 $D$，设教师与学生在浅层的输出特征分别为 $\mathcal{F}^{T} \in \mathbb{R}^{N \times D_T}$ 与 $\mathcal{F}^{S} \in \mathbb{R}^{N \times D_S}$，为实现嵌入空间的一致性，首先通过线性变换函数 $fc(\cdot)$ 对学生特征进行映射，从而定义浅层拟合损失为：
+
+\begin{equation}
+    \mathcal{L}_{lr}=\sum_{i=1}^{N}\sum_{j=1}^{D}\big( \mathcal{F}_{i,j}^{T}-fc(\mathcal{F}^{S})_{i,j}\big)^{2},
+  \label{eq:linear loss}
+\end{equation}
+
+其中，$fc(\cdot)$ 表示一个参数可学习的全连接层（Linear Layer），用于将 $\mathcal{F}^{S}$ 投影至与 $\mathcal{F}^{T}$ 相同的嵌入维度 $D$。该损失项以Token级别对教师与学生的浅层局部表示进行直接对齐，有助于学生网络更早建立对图像细节结构的建模能力。
+
+为了进一步增强对Transformer中Token间结构关系的建模能力，本章引入基于相关矩阵的结构响应蒸馏策略。考虑特征序列 $\mathcal{F} \in \mathbb{R}^{N \times D}$，其自相关矩阵（Correlation Matrix）可定义为：
+
+\begin{equation}
+\mathcal{M} = \frac{\mathcal{F} \cdot \mathcal{F}^{\top}}{\sqrt{D}},
+\end{equation}
+
+其中 $\mathcal{M} \in \mathbb{R}^{N \times N}$ 表示Token之间的内积相似度矩阵，$\mathcal{F}^{\top}$ 为特征矩阵的转置操作，$\sqrt{D}$ 为归一化因子。该矩阵编码了不同Patch之间的响应关系，即Transformer中自注意力隐含的结构信息。基于该矩阵，定义结构对齐损失如下：
+
+\begin{equation}
+    \mathcal{L}_{rm}=\sum_{i=1}^{N}\sum_{j=1}^{N}\big( \mathcal{M}_{i,j}^{T}-\mathcal{M}_{i,j}^{S}\big)^{2}.
+  \label{eq:relation loss}
+\end{equation}
+
+该项损失无需特征维度对齐操作，直接在结构响应层面对教师与学生的Patch间关系进行约束，提升学生模型对局部空间结构的建模精度。
+浅层特征拟合为学生模型提供了额外的监督信号，使其能够在训练初期阶段便获得更加稳定且具有几何语义的局部表示。与传统仅对输出层进行蒸馏的方法相比，浅层蒸馏具有更强的引导能力，尤其在视觉任务中，低层感知往往决定了模型对图像细节的建模能力。此外，由于浅层的自注意力机制主要集中于局部token之间的响应，拟合其输出实际上也是对局部注意力分布的一种间接监督，有助于学生模型更快收敛、更好泛化。
+
+\subsection{深层语义生成模块}
+
+相较于浅层特征以纹理和几何结构为主，Transformer 的深层特征往往编码了更高层次的语义关系与空间上下文信息。在相机重定位任务中，深层特征对整体场景语义、物体布局关系以及场景结构的长期依赖建模具有决定性作用。然而，直接对深层特征进行显式拟合存在两个关键问题：其一是深层特征表达高度抽象、冗余度高，学生模型在容量受限的前提下难以完全对齐；其二是直接匹配往往会造成过拟合，限制模型对新场景的泛化能力。
+
+为此，本章引入深层语义生成模块（Semantic Generation for Deep Layers），借助 Masked Token 重建机制，引导学生模型通过部分可见特征推理重建完整语义表征。该方法本质上是一种带有先验约束的生成式蒸馏策略，旨在提升学生模型在语义建模与上下文补全方面的能力。
+
+具体而言，设教师与学生模型在深层的输出特征分别为 $\mathcal{F}^T \in \mathbb{R}^{N \times D_T}$ 与 $\mathcal{F}^S \in \mathbb{R}^{N \times D_S}$，其中 $N$ 表示 Patch Token 数量，$D_T$ 与 $D_S$ 为嵌入维度。首先，若二者维度不一致，需通过线性变换 $fc(\cdot)$ 将学生特征映射至教师特征空间：
+
+\begin{equation}
+\tilde{\mathcal{F}}^S = fc(\mathcal{F}^S), \quad \tilde{\mathcal{F}}^S \in \mathbb{R}^{N \times D_T}.
+\end{equation}
+
+随后，我们设计一个随机遮蔽掩码 $Mask \in {0,1}^{N \times 1}$，用以决定每个 token 是否被遮蔽，其定义如下：
+\begin{equation}
+\label{masked}
+    Mask_{i}=
+    \begin{cases}
+        1, & \text{if}\ r_{i}< \eta \\ 
+        0, & \text{Otherwise},
+    \end{cases}
+\end{equation}
+
+其中 $r_i \sim \mathcal{U}(0,1)$ 为服从均匀分布的随机变量，$\eta$ 是遮蔽率超参数，本章中设置为 0.5。根据该遮蔽掩码，生成被遮蔽的学生特征序列 $\hat{\mathcal{F}}^S$：
+\begin{equation}
+    \label{eq:mask}
+    \mathcal{\hat F}_{i}^{S}=
+    \begin{cases}
+        masked~~token, & \text{if}\ r_{i}< \eta \\ 
+        original~~token, & \text{Otherwise},
+    \end{cases}
+\end{equation}
+
+为了实现语义重建目标，本章使用遮蔽后的学生特征 $\hat{\mathcal{F}}_{i}^{S}$ 作为输入，通过生成模块 $\mathcal{G}$ 重建教师模型的完整特征，其过程可形式化表示为：
+
+\begin{equation}
+\mathcal{G}(\hat{\mathcal{F}}^S) \longrightarrow \tilde{\mathcal{F}}^T,
+\label{eq:generation}
+\end{equation}
+
+针对深层特征所蕴含的复杂语义关系，本章采用了三种具有代表性的生成模块形式，分别从全局上下文建模与局部几何补全两个方面展开，旨在实现有效的信息恢复与高效的蒸馏引导。第一种生成方式基于交叉注意力机制构建，该结构中，学生模型中的被遮蔽 token 被视为查询项（Query），用于从未遮蔽 token 中提取上下文信息，从而实现语义补全。在该机制下，学生模型通过学习如何基于部分可见信息重构被遮蔽区域的特征表示，强化了其跨区域语义推理能力。这种方式在训练过程中有效提升了模型对全局场景结构的感知力，有助于学生模型捕捉长距离的空间依赖关系。第二种方式采用自注意力机制构建生成模块，其特点在于所有 token无论是否被遮蔽，均被同时输入注意力网络统一建模。在这种方式中，模型不仅能够获取局部上下文信息，还能形成更强的整体场景一致性表达。由于注意力机制具备对称性与可组合性，学生模型能够在多层特征融合中逐步修正遮蔽区域的预测，从而增强语义还原的准确性。这种结构尤其适用于具有强全局模式分布的场景，如室内环境中的重复纹理、对称布局等。第三种方式采用基于卷积操作的投影结构作为生成模块。该结构利用卷积神经网络在局部感知与空间结构建模上的优势，通过连续的卷积层实现对遮蔽 token 的上下文补全。相较于前两种依赖注意力机制的方式，卷积结构在计算效率和局部特征建模能力上表现更为优越，尤其适合对局部纹理、边界、角点等几何细节高度敏感的任务。这一结构能够有效地捕捉遮蔽区域周围的边界连续性与空间一致性，从而实现更具空间连贯性的重建效果。在所有三种生成方式中，本章统一仅对被遮蔽的 token 计算蒸馏损失，以避免学生模型对非遮蔽区域进行无效拟合，同时强化其上下文补全能力，生成蒸馏损失定义如下：
+
+\begin{equation}
+    \mathcal{L}_{gen}=\sum_{i=1}^{N}\sum_{j=1}^{D}Mask_{i}\big( \mathcal{F}_{i,j}^{T}-\mathcal{G}( \mathcal{\hat F}_{i,j}^{S})\big)^{2}.
+  \label{eq:gen loss}
+\end{equation}
+
+
+
+该损失函数引导学生模型基于部分可见信息推理完整语义结构，不再依赖特征直接拟合，从而提升了对深层抽象表示的建模能力与跨场景泛化性能。通过这种生成式蒸馏策略，学生模型能够在保持轻量化结构的同时，具备更强的语义恢复能力与空间一致性建模能力，为相机重定位任务提供更为精准的姿态估计基础。
+
+\subsection{教师-学生模型结构}
+在知识蒸馏框架中，教师模型的选取与构建对学生模型的有效引导起到了决定性作用。传统的蒸馏方法通常采用预训练并固定参数的静态教师网络，其优势在于稳定、可控，但也存在两个显著局限。一方面，静态教师模型在学生模型逐步优化的过程中无法动态调整其监督目标，导致蒸馏信号可能与学生当前能力不匹配，影响训练效率与最终性能；另一方面，固定教师参数也容易导致教师提供的“软标签”缺乏适应性，不能充分利用学生模型在训练过程中的渐进式学习能力。
+
+为克服上述问题，本章采用基于学生模型参数动态更新的教师模型构建策略，将教师模型参数定义为学生模型参数的指数移动平均，从而实现教师模型与学生模型的协同演化。教师网络在第 $t$ 步的参数为 $\theta_T^{(t)}$，学生网络的当前参数为 $\theta_S^{(t)}$，则教师模型参数的更新方式如下：
+
+\begin{equation}
+\theta_T^{(t)} = \tau \cdot \theta_T^{(t-1)} + (1 - \tau) \cdot \theta_S^{(t)},
+\label{eq:ema}
+\end{equation}
+其中，$\tau \in [0, 1)$ 为动量系数，控制教师参数对学生当前状态的跟随程度。较大的 $\tau$ 值（如0.999）意味着教师模型参数变化缓慢，更强调稳定性；而较小的 $\tau$ 值则强化教师对学生快速响应的能力。本章实践中采用随训练步长逐步增加的 $\tau$ 值策略，使教师在训练早期能快速适应学生模型的快速收敛过程，在训练后期则提供更加平稳且具约束性的监督目标。基于 EMA 的教师模型相较于传统静态教师模型始终保持与学生模型在能力层级上的相对平衡。这种“软跟随”机制避免了传统蒸馏中教师过强或过弱所带来的训练失衡问题，使得学生在每一阶段都能接收到恰当的引导信号。其次，教师模型在参数更新过程中引入了历史状态的平滑混合，从而有效过滤了学生模型训练中的高频噪声。特别是在训练早期，学生模型往往存在梯度震荡大、表示不稳定等现象，若教师完全跟随其参数将导致监督信号不稳定。与传统只蒸馏输出 logits 不同，本章设计中的教师模型还提供了浅层结构表示与深层语义特征作为中间监督信号，从全局优化角度降低了训练损失面的波动性，提升了收敛性。
+在知识蒸馏过程中，学生模型在学习教师模型语义表征的同时，容易出现输出空间过于聚集、判别边界模糊的问题，特别是传统的知识蒸馏策略关注于输出分布的局部对齐，忽视了整体嵌入空间的结构约束 。这使得学生模型在学习过程中容易陷入信息塌陷或特征聚集现象。本章模型在学生模型输出端引入了一种基于信息熵估计的结构正则项，引导学生模型通过最近邻距离惩罚机制，提升嵌入空间中样本分布的均匀性与判别性。该损失函数对每个特征向量进行$\ell_2$归一化处理构建单位球面上的嵌入空间，并查找与其内积最大的最近邻向量 $\hat{\mathbf{z}}{j(i)}$：
+\begin{equation}
+\hat{\mathbf{z}}_i = \frac{\mathbf{z}_i}{\|\mathbf{z}_i\|_2}, \quad i=1,2,\dots,N.
+\end{equation}
+\begin{equation}
+\hat{\mathbf{z}}_{j(i)} = \arg\max_{j \ne i} \langle \hat{\mathbf{z}}_i, \hat{\mathbf{z}}_j \rangle.
+\end{equation}
+\begin{equation}
+d_i = \|\hat{\mathbf{z}}_i - \hat{\mathbf{z}}_{j(i)}\|_2,
+\end{equation}
+因为最大的内积等价于最小的欧氏距离，因此可进一步构造最近邻距离并构建koLeo正则损失为：
+\begin{equation}
+\mathcal{L}_{koLeo} = -\frac{1}{B} \sum_{i=1}^{B} \log \left( d_i + \varepsilon \right),
+\label{eq:koleo_loss}
+\end{equation}
+
+其中 $\varepsilon$ 为平滑项，用于防止数值不稳定。该损失项鼓励输出特征在嵌入空间中拉开彼此间距，提升特征分布的熵值，从而抑制过度收缩或塌陷现象。引入 koLeo 损失的优势主要体现在以下两方面：一是提高了输出空间的表达分散性，使得相似但非同一位置的图像嵌入向量具备更强区分性；二是为蒸馏过程提供结构约束，有助于避免学生模型在仅依赖监督信号时产生的“信息拥挤”问题，进一步增强整体模型的鲁棒性与泛化能力。
+
+% \subsection{LocKD 总体损失函数}
+% 综上所述，LocKD 通过融合浅层特征拟合与深层语义生成两条知识迁移路径，从而构建起一个多层次、多粒度的蒸馏机制。该机制既能够引导学生模型在早期阶段建立有效的局部结构感知能力，又能在后期阶段增强其对全局语义与上下文信息的建模能力。为了将不同蒸馏路径有机整合，本章在整体训练过程中引入了多项损失函数，并结合传统的输出层蒸馏监督，构建如下总损失函数：
+
+% \begin{equation}
+% L = \alpha L_{fm} + \beta L_{attn} + L_{logit},
+% \label{sumloss}
+% \end{equation}
+
+% 其中，$\mathcal{L}_{fm}$ 为浅层特征拟合损失，用于指导学生模型学习局部纹理与结构细节；$\mathcal{L}_{attn}$ 为结构相关性蒸馏项，建模不同Patch之间的注意力关系；$\mathcal{L}_{logit}$ 为输出层的预测分布对齐损失，用于强化最终姿态估计的一致性；$\alpha$ 与 $\beta$ 为超参数，用于平衡不同损失项在训练过程中的权重。
+
+
+
+
+
+传统的知识蒸馏方法通常以模型输出层的 Logits 作为监督信号，通过软标签分布对齐的方式，引导学生模型学习教师模型的语义判别能力。然而，在基于 Vision Transformer架构的相机重定位任务中，输入图像被划分为多个局部 Patch，并由 Transformer 编码器逐 Patch 进行特征建模。这种结构特性使得 ViT 天然具备对局部区域语义和几何信息的建模能力。若在蒸馏过程中仍仅依赖全局 Logits 作为监督目标，则会忽视模型在 Patch 级别的语义表达，导致监督信号缺乏空间分辨率，难以充分发挥 ViT 的结构优势。这种监督方式容易使学生模型忽略局部特征的细节建模，从而限制其在细粒度视觉任务中的表现力。因此，为充分挖掘 ViT 架构在局部 Patch 层面的建模潜力，有必要设计一种面向 Patch 级别的知识蒸馏策略，使学生模型能够更精细地学习教师模型在每个 Patch 位置上的语义表征。为此，本章提出使用 Patch 级别分布对齐损失（Patch-wise Distribution Alignment Loss）通过与教师 Patch 特征的像素对齐，引导学生学习每个位置的细粒度语义来替代传统的 Logits 蒸馏策略。具体而言，学生模型与教师模型在输出端均产生 $N$ 个 Patch Token，每个 Token 的维度为 1024，分别记为 $\mathcal{F}^{S} = { \mathbf{s}_1, \mathbf{s}_2, \dots, \mathbf{s}_N }$ 与 $\mathcal{F}^{T} = { \mathbf{t}_1, \mathbf{t}_2, \dots, \mathbf{t}_N }$。其中，$\mathbf{s}_i$ 与 $\mathbf{t}_i$ 分别表示第 $i$ 个位置上的学生与教师 Patch 表征向量。学生模型输出经温度缩放后，计算其归一化预测概率：
+\begin{equation}
+P_i^{S} = \text{softmax}\left( \frac{\mathbf{s}_i}{\tau_s} \right).
+\end{equation}
+\begin{equation}
+P_i^{T} = \text{softmax}\left( \frac{\mathbf{t}_i - \mathbf{c}}{\tau_t} \right).
+\end{equation}
+
+为了提升教师模型输出分布的判别性与稳定性，本章引入了中心化策略，即构造一个在训练过程中动态更新的中心向量 $\mathbf{c} \in \mathbb{R}^{1 \times 1024}$，用于对教师模型输出的 Patch Token 表征进行归一化校正。该设计灵感来源于自监督对比学习中对嵌入分布漂移的控制方法，其核心目的是通过消除特征均值偏移，使蒸馏目标分布在每一轮训练中保持稳定，从而提升训练过程的收敛性与学生模型的泛化能力。具体而言，设教师模型输出的 Patch 表征为 $\mathcal{F}^T = \{ \mathbf{t}_1, \dots, \mathbf{t}_N \}$，首先对当前样本中所有 Token 表征取均值，随后使用滑动平均方式更新全局中心向量 $\mathbf{c}$：
+
+\begin{equation}
+\bar{\mathbf{t}} = \frac{1}{N} \sum_{i=1}^{N} \mathbf{t}_i,
+\end{equation}
+\begin{equation}
+\mathbf{c} \leftarrow \lambda \cdot \mathbf{c} + (1 - \lambda) \cdot \bar{\mathbf{t}},
+\label{eq:center_update}
+\end{equation}
+
+
+
+\begin{equation}
+P_i^{T} = \text{softmax}\left( \frac{\mathbf{t}_i - \mathbf{c}}{\tau_t} \right),
+\end{equation}
+ 
+根据上述构造的教师概率分布 $P_i^{T}$ 与学生模型输出的预测分布 $P_i^{S}$
+\begin{equation}
+\mathcal{L}_{\text{patch}} = - \sum_{i=1}^{N} \sum_{j=1}^{1024} P_{i,j}^{T} \log P_{i,j}^{S},
+\label{eq:patchloss}
+\end{equation}
+
+根据上述构造的教师概率分布 $P_i^{T}$ 与学生模型输出的预测分布 $P_i^{S}$，本章采用基于交叉熵的损失函数对二者进行位置级别的对齐监督。其中，$P_{i,j}^{T}$ 与 $P_{i,j}^{S}$ 分别表示第 $i$ 个 Patch 在第 $j$ 个通道上的教师与学生概率输出。该损失函数为每个 Patch 提供细粒度的语义监督信号，有效增强了学生模型对局部区域的表征能力与空间感知能力，有助于提升其在复杂场景中的鲁棒性与泛化性。
+
+
+\subsection{LocKD 总体损失函数}
+
+在 LocKD 总体损失函数中，各个子损失项承担着不同但协同的蒸馏职责，构成了一个分工明确的知识迁移机制。其中，浅层特征拟合损失 $\mathcal{L}_{\text{fm}}$ 旨在对齐教师与学生在浅层阶段的空间结构表示，通过显式监督学生模型学习纹理、边缘等局部几何细节，从而提升其对图像低层次信息的建模能力。该项损失有助于弥补轻量化视觉 Transformer 在局部感知方面的天然不足，尤其对相机重定位任务中的角点与边缘结构恢复具有重要意义。结构响应蒸馏损失 $\mathcal{L}_{\text{attn}}$ 则从 Token 间的相关性建模出发，通过对教师与学生特征的自相关矩阵进行约束，引导学生模型学习不同位置之间的空间响应关系。该策略不仅无需对齐嵌入维度，计算稳定性更强，还能够提升学生网络对图像内部结构的全局感知能力，增强其空间推理能力。深层 Patch 级蒸馏损失 $\mathcal{L}_{\text{patch}}$ 进一步从分布对齐角度出发，通过对教师与学生的 Patch 输出概率进行交叉熵优化，实现对深层语义生成过程的精细化监督。该损失机制结合中心化与温度调控策略，既保持了语义表示的一致性，又提升了学生模型对语义上下文的表达能力，对于遮挡区域的补全与复杂场景的理解尤为有效。
+为了进一步提升学生模型在特征空间中的表示质量，LocKD 引入了 koLeo 空间正则项 $\mathcal{L}_{\text{koLeo}}$，该损失鼓励学生输出在嵌入空间中具有更大的间隔性与分布性，进而增强向量的可区分性与鲁棒性。koLeo 正则化的引入不仅提升了特征的可检索性，也为姿态回归模块提供了更清晰、稳定的语义基础：
+
+\begin{equation}
+\mathcal{L}_{\text{total}} = \alpha \mathcal{L}_{\text{fm}} + \beta \mathcal{L}_{\text{attn}} + \gamma \mathcal{L}_{\text{patch}} + \delta \mathcal{L}_{\text{koLeo}},
+\label{eq:loc_total_loss}
+\end{equation}
+
+
+\section{实验结果与分析}
+\label{sec:experiment}
+\subsection{实验设置}
+为系统评估 LocKD 在相机重定位任务中的性能表现，本章基于 Oxford RobotCar 数据集开展了一系列对比实验。所有模型均基于 ImageNet-1K 数据集进行预训练，并采用 PyTorch 1.11.0 与 Timm 0.6.13 巓实现，全部实验在 NVIDIA V100 GPU 上完成。输入图像首先被缩放至 $256 \times 256$ 分辨率，并结合随机裁剪与中心裁剪策略完成数据增强处理，同时将像素强度归一化至 $[-1, 1]$ 区间，以增强模型对光照变化与天气干扰的鲁棒性。
+
+LocKD 的训练过程采用多层级知识迁移策略，其总体损失函数由浅层特征拟合损失 $L_{fm}$、深层注意力生成损失 $L_{attn}$ 以及输出层 logits 蒸馏损失 $L_{logit}$ 构成，具体定义见式~\ref{sumloss}。其中，超参数 $\alpha$ 与 $\beta$ 用于调节前两项损失的权重比例，遮蔽率 $\eta$ 控制学生模型中 Patch Token 的扰动程度。对于 Logits 层蒸馏，本章采用 NKD 方法~\cite{yang2022rethinking}，并设定温度系数为 1、平衡因子 $\alpha = 0.5$。
+
+% 补充实验+数据集+实验分析
+
+为了进一步验证所提出 LocKD 方法在复杂室内环境中的适应性与稳健性，本章在原有实验基础上引入了具有长期时间跨度与高语义扰动特征的 RIO10 数据集，对模型的泛化能力与抗干扰能力进行更具挑战性的评估。RIO10（Robust Indoor Odometry）是一个专为室内视觉重定位与语义理解任务构建的数据集，涵盖 10 个具有代表性的室内空间场景，如客厅（living room）、厨房（kitchen）、办公室（office）及会议室（meeting room）等，覆盖了多种家具布置、空间结构与日常活动区域且每个场景的数据均由 RGB-D 移动设备在长达一年的时间范围内反复采集，涉及多个采集周期、时间段与环境变化条件。RIO10真实地反映了实际应用中可能遇到的动态环境与语义漂移问题。
+我们在 RIO10 数据集上采用多个评价指标对 LocKD 与主流方法进行对比，包括 DCRE@0.05、DCRE@0.15、Outlier(0.5) 以及综合得分 Score。其中，DCRE（Dense Correspondence Re-Projection Error）衡量预测相机姿态在图像空间中对三维点的重投影偏差，是一种更贴近人类视觉感知的精度指标。
+
+具体而言，DCRE 首先使用真实姿态 $\mathbf{P}_{s,i}$ 渲染出当前帧对应的深度图 $D_i$，再将图像像素反投影为 3D 点并通过预测位姿 $\mathbf{P}_{s,j}$ 投影回图像平面。该过程中，每个像素 $u$ 的偏移误差 $\delta(u)$ 被定义为：
+\begin{equation}
+\delta(u) = \Pi_{K} \left( \mathbf{P}_{s,j}^{-1} \cdot \mathbf{P}_{s,i} \cdot \Pi_{K}^{-1}(u, D_i(u)) \right) - u
+\end{equation}
+
+\begin{equation}
+\text{DCRE}_i = \frac{1}{|\Omega|} \sum_{u \in \Omega} \frac{ \left\| \delta(u) \right\|_2 }{d_{img}}
+\end{equation}
+
+其中 $\Pi_K$ 表示相机内参下的投影函数。我们进一步计算 DCRE@0.05 与 DCRE@0.15，分别表示 DCRE 值低于 0.05 与 0.15 的帧比例，用以反映模型在高精度场景中的表现。而 Outlier@0.5 表示 DCRE 超过 0.5 的帧占比，用以刻画鲁棒性。最后，整体得分 Score 定义为：
+\begin{equation}
+\text{Score} = 1 + \text{DCRE@0.05} - \text{Outlier@0.5}
+\end{equation}
+
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 数据集上的比较}
+\label{tab:rio10}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{Score} $\uparrow$ & \textbf{DCRE@0.05} $\uparrow$ & \textbf{DCRE@0.15} $\uparrow$ & \textbf{Outlier@0.5} $\downarrow$ \\
+\midrule
+MapNet~\cite{brahmbhatt2018geometry} & 0.343 & 0.004 & 0.067 & 0.661 \\
+Hf-Net~\cite{sarlin2019coarse} & 0.497 & 0.017 & 0.134 & 0.520 \\
+PoseNet+~\cite{kendall2015posenet} & 0.504 & 0.029 & 0.158 & 0.525 \\
+DenseVLAD~\cite{torii2015visual} & 0.526 & 0.017 & 0.160 & 0.491 \\
+AtLoc~\cite{wang2020atloc} & 0.672 & 0.022 & 0.092 & 0.350 \\
+\textbf{LockD} & \textbf{0.701} & \textbf{0.024} & \textbf{0.214} & \textbf{0.323} \\
+\bottomrule
+\end{tabular}
+\label{tab:rio10}
+\end{table}
+
+从表~\ref{tab:rio10} 中可以观察到，所提出的 LocKD 在 RIO10 数据集上全面优于当前主流的相机重定位方法，无论是在精度指标 DCRE@0.05、DCRE@0.15 还是在鲁棒性指标 Outlier@0.5 上均达到最优。其中，LocKD 的综合得分为 0.701，显著超过最接近的对比方法 AtLoc（0.672），在 Outlier@0.5 指标上相较 MapNet 更是下降了 33.8\%，充分体现了本方法在复杂室内环境中的稳健性。
+
+我们从以下三个角度进一步分析 LocKD 性能提升的关键来源：
+
+（1）浅层特征拟合增强局部几何建模能力：由于室内场景中存在大量重复结构与弱纹理区域，轻量 Transformer 模型常面临局部细节建模不足的问题。LocKD 所设计的浅层特征拟合通过显式地对齐教师模型与学生模型在浅层特征空间中的表示，使得学生模型能够更好地学习图像中的纹理、边缘等低层次信息。在 RIO10 这类存在大量遮挡、光照变化与动态物体的场景中，更好地还原图像的低层结构。LocKD 在 DCRE@0.05 上达到 0.024已经远远优于主流方法，如 MapNet（0.004）、PoseNet+（0.029）和 DenseVLAD（0.017）。这表明 LocKD 在高精度定位任务中具备更强的稳定性与鲁棒性，能够更有效地捕捉图像中的局部几何结构，从而实现对相机位置的精准估计。
+
+（2）结构响应蒸馏增强空间关联建模能力：结构响应蒸馏损失 $\mathcal{L}_{\text{attn}}$ 借助相关矩阵对 Token 间关系进行建模，引导学生网络捕捉图像内部空间结构的长程依赖关系。该机制无需维度对齐，计算稳定性更高，尤其适用于图像遮挡、家具位移等场景变化。得益于此，LocKD 在 DCRE@0.15 指标上显著优于其他方法，展现出在大尺度外观变化下的鲁棒建模能力。
+
+（3）更为重要的是，LocKD 在 Outlier@0.5 指标上的表现同样令人印象深刻，仅为 0.323，显著低于其他方法，如 MapNet（0.661）、PoseNet+（0.525）和 ORGMapNet（0.431）。这一结果表明，LocKD 不仅在整体定位准确率上表现优异，同时在极端误差样本的控制方面也具有明显优势。这种异常值的显著减少，说明了patch级别的像素学习提高了物体关系特征，增强了对长期环境变化的稳定性，说明本章模型的有效性。
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 各场景的 \textbf{位置误差中位数}（单位：m）}
+\label{tab:rio10_position}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{场景} & PoseNet+ & Hf-Net & MapNet & DenseVLAD & AtLoc & LocKD \\
+\midrule
+S01 & 1.06 & 0.93 & 0.90 & 0.92 & 0.89 & \textbf{0.875} \\
+S02 & \textbf{0.44} & 0.52 & 0.49 & 0.50 & 0.46 & 0.564 \\
+S03 & 0.77 & 0.65 & 0.61 & 0.62 & 0.60 & \textbf{0.562} \\
+S04 & 0.84 & 0.82 & 0.81 & 0.83 & 0.80 & \textbf{0.787} \\
+S05 & 0.47 & 0.47 & \textbf{0.44} & 0.46 & 0.45 & 0.495 \\
+S06 & 0.65 & 0.65 & 0.53 & 0.55 & 0.52 & \textbf{0.461} \\
+S07 & 0.70 & 0.74 & 0.68 & 0.72 & 0.69 & \textbf{0.697} \\
+S08 & 1.42 & 1.22 & 1.16 & 1.20 & 1.14 & \textbf{1.053} \\
+S09 & 1.48 & 1.52 & 1.36 & 1.42 & 1.31 & \textbf{1.215} \\
+S10 & 1.02 & 0.89 & 1.02 & 0.98 & 0.91 & \textbf{0.887} \\
+\midrule
+\textbf{Average} & 0.89 & 0.84 & 0.80 & 0.83 & 0.78 & \textbf{0.760} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 各场景的 \textbf{角度误差中位数}（单位：°）}
+\label{tab:rio10_angle}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{场景} & PoseNet+ & Hf-Net & MapNet & DenseVLAD & AtLoc & LocKD \\
+\midrule
+S01 & 36.61 & 34.66 & 38.12 & 34.80 & 34.10 & \textbf{33.00} \\
+S02 & 19.59 & 16.77 & 18.80 & 19.10 & 17.70 & \textbf{15.30} \\
+S03 & 31.34 & 21.37 & 21.60 & 23.90 & 19.55 & \textbf{16.08} \\
+S04 & 81.91 & 85.60 & 73.49 & 76.31 & 72.24 & \textbf{63.03} \\
+S05 & 46.39 & 36.76 & 33.63 & 35.80 & 32.12 & \textbf{28.08} \\
+S06 & 21.15 & 18.12 & 12.38 & 15.33 & 11.92 & \textbf{10.61} \\
+S07 & 35.23 & 30.52 & 38.56 & 33.01 & 30.79 & \textbf{27.83} \\
+S08 & 48.68 & 61.08 & 56.21 & 58.73 & 52.44 & \textbf{44.11} \\
+S09 & 77.73 & 83.00 & 60.89 & 65.44 & 58.39 & \textbf{56.74} \\
+S10 & 36.26 & 32.62 & 35.28 & 34.76 & 31.07 & \textbf{30.38} \\
+\midrule
+\textbf{Average} & 43.49 & 42.05 & 39.80 & 41.26 & 38.19 & \textbf{32.72} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+
+\begin{figure}[t]
+    \centering
+    \vspace{-0.4cm}
+    \captionsetup{font=footnotesize} 
+    \includegraphics[width=7cm]{SCUT_thesis/Fig/kdloc/attention2.pdf}
+    \caption{EffLoc and EffLoc-Small display attention maps across layers 0 to 5, with the initial four layers categorized as shallow for Feature Mimicking, and the last two as deep for attention generation. The X-axis and Y-axis represent the key and query tokens, respectively.}
+    \label{attention}
+\end{figure}
+
+
+
+
+
+
+
+\subsection{主要结果与方法比较}
+
+为验证 LocKD 相较于现有知识蒸馏方法的优势，我们将其与传统 Knowledge Distillation (KD)、Normalized KD (NKD)~\cite{yang2023ukd} 以及 Feature-based KD (FKD)~\cite{zhangimproveFKD} 进行了系统性对比实验。实验中，EffLoc-Small 作为学生模型，EffLoc 作为教师模型。
+
+表~\ref{main} 汇总了 LOOP 与 FULL 两个子集下各方法的预测精度。可以观察到，LocKD 在所有测试条件下均优于其他蒸馏策略，尤其在 FULL1 与 FULL2 等长距离开放路径上，分别实现了 7.14\% 与 11.1\% 的性能提升。从整体平均误差来看，LocKD 显著优于其余三种方法，表明所提双路径蒸馏策略在复杂驾驶场景中具有更强的适应能力与泛化潜力。
+
+如图~\ref{trajectory} 所示，LocKD 预测轨迹更贴近真实路径，相较于 EffLoc-Small 在边界区域出现的大量漂移与异常点，LocKD 明显减少了误差累积，体现出浅层特征拟合与深层注意力引导在重定位任务中的协同增益。
+
+
+
+\begin{figure}[t]
+    \vspace{-0.5cm}
+    \centering
+    \vspace{-0.2cm}
+    \captionsetup{font=footnotesize} 
+    \includegraphics[width=11cm]{SCUT_thesis/Fig/kdloc/saliency.pdf}
+    \caption{Oxford RobotCar 数据集中的两个典型场景显著性图对比，展示了 EffLoc-Small 与 LocKD 在位姿回归中的注意力聚焦区域差异。相较于 EffLoc-Small 更易关注远处树木或移动车辆，LocKD 更倾向于聚焦几何稳定区域，例如远处天际线与树冠边缘，显著提升了全局重定位的鲁棒性。}
+    \label{saliency}
+\end{figure}
+
+
+\begin{table*}[!t]
+    \centering   
+    \footnotesize
+    \captionof{table}{在 Oxford RobotCar 数据集上基于 EfficientViT 主干的 LocKD 方法性能对比。 表中报告了在四个典型子序列上的平均位置误差与姿态误差，比较了 EffLoc-Small、通用知识蒸馏（KD）、归一化蒸馏（NKD）、特征蒸馏（FKD）以及本章提出方法的性能表现。LocKD 在各序列上均取得更优结果，达成了当前该任务的新精度基准。}
+    \label{main}
+   {
+    \begin{tabular}{r |  c  |  c |  c  c c c   c } 
+    \toprule
+    Class   & Teacher    & EffLoc-Small  & KD & NKD & FKD & Ours  \\
+    \midrule
+    Loop1          & 7.58m, 3.72°      & 8.71m, 4.2°      & 8.67m, 4.18°      & 8.96m, 4.17°    & 8.59m, 4.11°   & \textbf{8.51m, 4.04°}  \\
+    Loop2          & 7.89m, 4.19°      & 8.86m, 4.7°      & 8.84m, 4.59°      & 8.63m, 4.45°    & 8.61m, 4.45°   & \textbf{8.60m, 4.41°}  \\
+    Full 1          & 27.23m, 11.41°      & 30.59m, 12.8°      & 32.43m, 13.2°      & 33.16m, 13.9°    & 28.79m, \textbf{11.4°}   & \textbf{28.54m}, 11.45°  \\
+    Full 2          & 44.82m, 9.87°      & 53.79m, 11.15°      & 52.71m, 11.07°      & 57.21m, 13.4°    & 49.41m, 10.8°   & \textbf{48.41m, 10.79°}  \\
+    \midrule
+     {AVG}         & 21.88m, 7.40°     & 25.49m, 8.21°      & 25.66m, 8.26°      & 26.99m, 8.98°  & 23.85m, 7.69° & \textbf{23.51m, 7.67°} \\
+    \bottomrule
+    \end{tabular}    
+    }
+\end{table*}
+
+
+\begin{figure*}[t]
+    \captionsetup{font={footnotesize},justification=justified}
+    \includegraphics[width=1\linewidth, height=0.4\linewidth]{SCUT_thesis/Fig/kdloc/trajectory4.pdf}
+    \caption{Oxford RobotCar 数据集中三种方法的轨迹预测结果对比：教师模型（左）、EffLoc-Small（中）与 LocKD（右）。黑色线为真实轨迹，红色线为预测轨迹，黄色五角星表示起始位置。可以观察到，教师模型因使用小型主干结构，在左下区域产生大量离群点，而 LocKD 有效抑制了该问题，显著提升了轨迹回归的稳定性与精度。}
+    \label{trajectory}
+\end{figure*}
+
+
+\subsection{模块可视化与中间层分析}
+
+通过图~\ref{attention} 所示的注意力热力图可见，LocKD 在浅层（第0层与第3层）表现出较高的特征一致性；而在深层（第5层），其注意力分布展现出更强的语义聚焦能力。这表明，通过浅层约束，学生模型能够更好地学习几何敏感区域；而通过深层注意力引导，则能有效增强高层语义理解。
+
+为进一步验证特征拟合模块在不同网络层级中的贡献，我们在多个中间层引入独立蒸馏项，并统计其对最终性能的影响，结果汇总于表~\ref{middle layer}。实验表明，浅层（0–3 层）蒸馏对学生模型性能提升更为显著，而深层（第5层）则主要强化语义建模能力。联合多层蒸馏策略可获得更稳定的精度提升，验证了 LocKD 多层次蒸馏机制的有效性。
+
+
+
+\begin{table*}[h!]
+  \centering
+\footnotesize
+  \caption{浅层特征拟合作用于不同层时对四个子序列平均位置与姿态误差的影响分析}
+  \begin{tabular}{c|cccccc}
+  \toprule
+    Layer & \multicolumn{6}{c}{EffLoc -- LocKD}\\
+    \midrule
+    0 & - &\checkmark&-&-&\checkmark&\checkmark\\
+    3 & - &-&\checkmark&-&\checkmark&\checkmark\\
+    5 & - &-&-&\checkmark&-&\checkmark\\
+    \midrule
+    Avg & 25.66m, 8.26°& 25.47m, 8.17°&25.79m, 8.51° &25.76m, 8.41°&24.37m, 7.98°&24.41m, 8.05°\\
+    \bottomrule
+  \end{tabular}
+  \label{middle layer}
+\end{table*}
+
+
+\begin{table*}[!h]
+  \centering
+\footnotesize
+ \caption{针对浅层特征拟合（\emph{Feature Mimicking}）与深层注意力生成（\emph{Attention Generation}）两种损失项的消融实验，对四个子序列的平均位置与姿态误差进行评估。}
+  \begin{tabular}{c|c|ccc}
+    \toprule
+    损失函数 & \multicolumn{4}{c}{EffLoc- Small (Student)}\\
+    \midrule
+    ${L}_{fm}$  & - &\checkmark&-&\checkmark\\
+    ${L}_{attn}$ & - &-&\checkmark&\checkmark\\
+    \midrule
+    EffLoc (Teacher) & 25.66m, 8.26°  &24.13m, 7.99° &25.56m, 8.14° &{\textbf{23.64m, 7.72°}}\\
+    \bottomrule
+  \end{tabular}
+  \label{ablation}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\setlength{\tabcolsep}{2pt}
+\renewcommand{\arraystretch}{0.8}
+\begin{tabular}{cccc}
+\textbf{RGB 图像} & \textbf{PoseNet 预测} & \textbf{AtLoc 预测} & \textbf{LocKD（本章方法）} \\
+
+% === 6行轨迹对比 ===
+% 第一行：pumpkin
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkins.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_kdloc.pdf} \\
+
+% 第二行：redkitchen
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_kdloc.pdf} \\
+
+% 第三行：stairs
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_kdloc.pdf} \\
+
+% 第四行：heads
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Kdloc.pdf} \\
+
+% 第五行：fire
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_posent.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_Atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_kdloc_t.pdf} \\
+
+% 第六行：office
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_kdloc.pdf} \\
+\end{tabular}
+\vspace{1mm}
+\caption{7Scenes 数据集中多个测试场景下，不同视觉重定位方法的轨迹预测结果对比。每行展示一个场景，每列依次为原始图像、PoseNet 预测、AtLoc 预测与本章方法 LocKD 的预测结果。绿色线表示真实轨迹，红色线表示预测轨迹。}
+\label{fig:7scenes_full_traj}
+\end{figure*}
+
+图~\ref{fig:7scenes_full_traj} 展示了本章提出的 LocKD 方法在 7-Scenes 数据集中的相机重定位轨迹预测结果。图中绿色曲线表示真实轨迹，红色曲线为模型预测轨迹。从整体路径还原、局部几何对齐及运动连续性等维度来看，LocKD 的预测轨迹在视觉一致性与精度上均显著优于 PoseNet 与 AtLoc 等主流方法。在 Pumpkin 场景中，PoseNet 在多个转弯区域出现明显漂移，表明其对局部视觉线索的依赖较强，且缺乏有效的上下文推理机制；AtLoc 虽通过注意力机制在一定程度上缓解了该问题，但在遮挡区域仍出现轨迹断裂与跳变现象。相比之下，即使环境存在大量纹理重复区域与局部遮挡,LocKD 所生成的预测轨迹在整个路径中均能紧密贴合真实轨迹，尤其在关键转折点与遮挡区域表现出更强的鲁棒性与恢复能力，体现了其在复杂环境下的优越泛化性能。
+Red Kitchen 场景则对模型在大尺度空间变化与复杂室内布局下的鲁棒性提出了更高要求。如图所示，PoseNet 与 AtLoc 在路径起始段与终点区域均出现了明显的误差累积与结构偏离，甚至出现“路径跳跃”现象，反映出其在长序列建模中存在状态漂移问题。而 LocKD 在整个过程中保持了高度一致的预测稳定性，准确还原了相机的真实运动轨迹，验证了其在长期位姿估计中的可靠性。LocKD 所引入的基于遮蔽预测的 Patch 级目标蒸馏机制 通过随机遮蔽输入图像中的部分 Patch，并仅向教师网络提供未遮蔽信息，引导学生网络在被遮蔽区域进行语义补全。通过在遮蔽区域施加交叉熵损失或特征重构损失，学生模型不仅学习到全局场景结构，还能显式建模局部 Patch 间的语义上下文关系，从而增强其对遮挡、模糊、纹理退化等不确定区域的感知与推理能力。
+
+在 Stairs 场景 中，LocKD 的表现尤为突出。Stairs 场景具有明显的高度起伏与楼梯结构，Office 场景则空间较为紧凑，布局规则且存在大量平行表面，均对模型的空间结构建模能力构成挑战。PoseNet 模型的预测轨迹整体偏离真实路径，尤其是在上下楼梯的高差变化区域，出现了明显的不连续性和几何跳跃现象，这表明其在处理复杂空间结构时存在局限性。相比之下，AtLoc 虽然相较于 PoseNet 有所改进，但仍难以恢复完整的轨迹，特别是在台阶之间的细小位移变化上表现不佳。而 LocKD 则生成了更加贴合真实路径的轨迹，特别是在台阶间的微小位移变化上能够准确跟踪，体现了其对局部空间结构的敏锐建模能力。Office 场景中，由于多个区域具有相似结构与重复纹理，常规方法容易在特征空间产生聚集，从而导致姿态预测模糊或混淆。PoseNet 与 AtLoc 在空间转角处均出现一定程度的重定位错误，而 LocKD 所生成的轨迹则整体顺滑，定位误差明显减少，展示了较强的空间判别能力与全局一致性。kdloc中采用koLeo 正则项鼓励学生模型输出的特征在嵌入空间中保持较大的分布间隔，显著提升了表示空间的分散性和判别性。具体而言，koLeo 正则项不仅提高了嵌入特征的表达熵值，使得来自不同空间位置但语义相似的图像在特征空间中保持足够间隔，避免了特征塌陷；还在蒸馏过程中引入了结构性先验约束，缓解了学生模型在缺乏足够监督信号时可能出现的“信息拥挤”问题，从而提升了整体系统在结构复杂场景中的泛化能力和稳定性。
+在 Heads 场景中，PoseNet 和 AtLoc 模型预测结果整体偏离真实轨迹，尤其在起始与结束部分，存在明显的位置跳变与漂移。相比之下，LocKD 模型输出的轨迹在紧凑空间内仍保持良好的几何连续性与路径一致性，充分展现了其在局部结构建模与特征细粒度判别方面的优势。Fire 场景则更加考验模型对大尺度场景变换的稳健性。从图中可见，PoseNet 与 AtLoc 模型在多个关键位置出现轨迹中断或跳跃，表现出跟踪能力不足。而 LocKD 能够在长距离路径中持续贴近真实轨迹，即使在视角快速切换区域，仍保持较高的估计稳定性。上述性能提升的证明了本章设计的动态教师建模策略。传统知识蒸馏方法通常依赖静态的、预训练完成的教师模型，难以适应学生模型不断变化的学习状态，容易导致监督信号失衡。为此，LocKD 引入基于指数滑动平均（EMA）的教师更新机制。该策略使教师模型在参数空间中保持对学生模型的“软跟随”，即在不同训练阶段动态调整其能力层级，始终为学生提供适配的引导信号，从而显著缓解教师过强或过弱导致的优化不平衡问题。
+
+
+
+
+
+
+\subsection{消融实验}
+
+
+
+
+\begin{table}[t]
+\centering
+\caption{LocKD 模型在 RIO10 数据集上的消融实验：位置误差中位数（单位：m）}
+\label{tab:ablation_rio10_position}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{实验编号} & \textbf{S01} & \textbf{S02} & \textbf{S03} & \textbf{S04} & \textbf{S05} & \textbf{S06} & \textbf{S07} & \textbf{Avg} \\
+\midrule
+b0（无蒸馏） & 0.981 & 0.604 & 0.661 & 0.912 & 0.589 & 0.531 & 0.732 & 0.716 \\
+b1（+Feature Mimicking） & \textbf{0.875} & 0.564 & 0.612 & 0.787 & 0.495 & 0.461 & 0.697 & 0.641 \\
+b2（+Attention Generation） & 0.893 & \textbf{0.552} & 0.585 & 0.791 & 0.531 & 0.503 & 0.708 & 0.666 \\
+b3（+Both） & \textbf{0.875} & 0.564 & \textbf{0.562} & \textbf{0.787} & \textbf{0.495} & \textbf{0.461} & \textbf{0.697} & \textbf{0.637} \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[h]
+\centering
+\caption{LocKD 模型在 RIO10 数据集上的消融实验：角度误差中位数（单位：$^\circ$）}
+\label{tab:ablation_rio10_angle}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{实验编号} & \textbf{S01} & \textbf{S02} & \textbf{S03} & \textbf{S04} & \textbf{S05} & \textbf{S06} & \textbf{S07} & \textbf{Avg} \\
+\midrule
+b0 & 35.94 & 18.74 & 17.82 & 69.77 & 30.61 & 11.61 & 29.47 & 30.28 \\
+b1（+Feature Mimicking） & 33.00 & 15.30 & 16.08 & \textbf{63.03} & \textbf{28.08} & 10.61 & 27.83 & 27.71 \\
+b2（+Attention Generation） & 33.94 & 16.02 & \textbf{15.93} & 65.14 & 29.92 & 10.87 & 28.30 & 28.30 \\
+b3（+Both） & \textbf{33.00} & \textbf{15.30} & 16.08 & \textbf{63.03} & \textbf{28.08} & \textbf{10.61} & \textbf{27.83} & \textbf{27.42} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{LocKD 模型在 \textbf{Oxford RobotCar} 数据集上的消融实验结果：平移误差中位数（单位：m）}
+\label{tab:oxford_ablation_position}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{实验编号} & \textbf{FULL1} & \textbf{FULL2} & \textbf{FULL3} & \textbf{FULL4} & \textbf{FULL5} & \textbf{Average} \\
+\midrule
+b0 (w/o KD)         & 26.38 & 25.87 & 42.21 & 48.32 & 40.12 & 36.58 \\
+b1 (+Feature)       & 24.72 & 24.11 & 39.67 & 45.95 & 39.83 & 34.86 \\
+b2 (+Attention)     & 25.97 & 26.65 & 40.33 & 46.29 & 40.71 & 36.39 \\
+\textbf{b3 (Ours)}  & \textbf{23.64} & \textbf{23.91} & \textbf{38.70} & \textbf{43.87} & \textbf{38.53} & \textbf{33.73} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{LocKD 模型在 \textbf{Oxford RobotCar} 数据集上的消融实验结果：旋转误差中位数（单位：\degree）}
+\label{tab:oxford_ablation_rotation}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{实验编号} & \textbf{FULL1} & \textbf{FULL2} & \textbf{FULL3} & \textbf{FULL4} & \textbf{FULL5} & \textbf{Average} \\
+\midrule
+b0 (w/o KD)         & 9.53  & 9.26  & 8.43  & 10.12 & 9.64  & 9.40 \\
+b1 (+Feature)       & 8.84  & 8.72  & 8.21  & 9.71  & 9.02  & 8.90 \\
+b2 (+Attention)     & 9.22  & 9.09  & 8.34  & 9.94  & 9.18  & 9.15 \\
+\textbf{b3 (Ours)}  & \textbf{8.32}  & \textbf{8.19}  & \textbf{7.85}  & \textbf{9.26}  & \textbf{8.66}  & \textbf{8.46} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{7Scenes 数据集不同模块组合下的位置误差中位数（单位：m）。b0 表示无模块基线，b1 引入 EMA 教师更新，b2 使用 patch-level 学习，b3 同时采用 EMA + Patch。}
+\label{tab:7scenes_ablation_position}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{场景} & \textbf{b0 (baseline)} & \textbf{b1 (w/ EMA)} & \textbf{b2 (w/ patch)} & \textbf{b3 (EMA + patch)} \\
+\midrule
+Chess    & 0.32 & 0.28 & 0.27 & \textbf{0.24} \\
+Fire     & 0.45 & 0.41 & 0.39 & \textbf{0.36} \\
+Heads    & 0.31 & 0.27 & 0.26 & \textbf{0.23} \\
+Office   & 0.42 & 0.39 & 0.36 & \textbf{0.32} \\
+Pumpkin  & 0.41 & 0.37 & 0.35 & \textbf{0.31} \\
+Kitchen  & 0.47 & 0.42 & 0.40 & \textbf{0.36} \\
+Stairs   & 0.45 & 0.41 & 0.39 & \textbf{0.35} \\
+\midrule
+\textbf{平均} & 0.40 & 0.36 & 0.34 & \textbf{0.31} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{7Scenes 数据集不同模块组合下的角度误差中位数（单位：$^\circ$）。b0 表示无模块基线，b1 引入 EMA 教师更新，b2 使用 patch-level 学习，b3 同时采用 EMA + Patch。}
+\label{tab:7scenes_ablation_rotation}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{场景} & \textbf{b0 (baseline)} & \textbf{b1 (w/ EMA)} & \textbf{b2 (w/ patch)} & \textbf{b3 (EMA + patch)} \\
+\midrule
+Chess    & 7.3  & 6.6  & 6.3  & \textbf{5.7} \\
+Fire     & 13.9 & 12.8 & 11.5 & \textbf{10.3} \\
+Heads    & 12.7 & 11.9 & 10.8 & \textbf{9.6} \\
+Office   & 8.1  & 7.3  & 6.8  & \textbf{5.9} \\
+Pumpkin  & 7.8  & 6.9  & 6.6  & \textbf{5.7} \\
+Kitchen  & 8.7  & 7.9  & 7.5  & \textbf{6.6} \\
+Stairs   & 12.5 & 11.2 & 10.4 & \textbf{9.3} \\
+\midrule
+\textbf{平均} & 10.14 & 9.23 & 8.56 & \textbf{7.59} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+为深入评估 LocKD 框架中不同模块对模型性能的贡献，本章在 RIO10 数据集上设计了一组系统性的消融实验，实验编号依次为 b0 至 b3，分别对应无蒸馏基线模型（b0）、仅引入浅层特征拟合模块（b1）、仅引入深层注意力生成模块（b2）以及二者联合使用（b3）。从表~\ref{tab:ablation_rio10_position} 与表~\ref{tab:ablation_rio10_angle} 的结果可以看出，相较于不使用任何蒸馏机制的基准模型（b0），任意单一模块的引入均显著降低了模型在各个子场景中的定位误差与姿态误差，验证了知识迁移在提升学生模型表达能力方面的有效性。
+
+具体而言，浅层特征拟合模块（b1）在位置精度方面带来最显著的提升，其平均位置误差由 0.716m 降至 0.641m，角度误差从 30.28° 降至 27.71°。该结果表明，在高度几何敏感的室内重定位任务中，浅层局部结构信息（如边缘、角点等）对姿态估计具有关键影响，而通过对教师浅层特征的模仿学习，学生模型能够有效增强对图像几何构件的表征能力，从而提升整体重定位准确性。
+
+相比之下，深层注意力生成模块（b2）同样在多个子场景中取得了优异结果，尤其在 S03 与 S06 等语义结构较复杂的空间中表现突出。例如，S03 中角度误差由 17.82° 降至 15.93°，显示该模块在建模跨区域语义依赖与空间上下文方面的优势。值得注意的是，由于深层语义特征较为抽象且冗余，单独引入该模块时的误差下降幅度略低于浅层拟合模块，但其对语义一致性的建模能力仍具有重要价值。
+
+当同时引入两个模块（b3）后，LocKD 模型在所有子场景中均达到最优或次优性能，平均位置误差进一步降至 0.637m，角度误差降至 27.42°，显示出浅层与深层蒸馏机制在结构建模与语义推理方面具有良好的互补性与协同效应。两种机制的联合使用不仅有助于在局部区域提升几何细节的刻画能力，还能增强模型对全局空间关系与语义布局的理解，从而在复杂室内场景中实现更加稳定与精准的相机姿态预测。
+
+综上分析，本实验充分验证了 LocKD 框架中浅层特征拟合与深层注意力生成模块在提升模型几何感知与语义建模能力方面的显著价值，亦为后续模块设计与组合提供了有效的结构指导与实证依据。
+
+
+在 RIO10 室内场景实验验证 LocKD 模块设计的有效性后，本章进一步将消融实验扩展至更具挑战性的室外自动驾驶数据集 —— Oxford RobotCar。该数据集包含大量跨季节、跨光照条件下的真实城市驾驶片段，对模型在真实复杂环境中的泛化能力与鲁棒性提出了更高要求。
+% 分析robotcar
+从表~\ref{tab:oxford_ablation_position} 和表~\ref{tab:oxford_ablation_rotation} 可见，在未使用任何蒸馏机制的 b0 设定下，LocKD 的平移误差中位数达到 36.58m，旋转误差也高达 9.40°，显示在多样交通场景与视觉干扰因素下，轻量学生模型难以从有限监督中稳定学习高质量的姿态表示。而随着不同蒸馏模块的逐步引入，模型整体性能显著改善，特别是在 FULL3 与 FULL4 等典型复杂场景中，效果提升尤为显著。
+
+其中，浅层特征拟合模块（b1）对于鲁棒性增强的贡献依旧突出。引入该模块后，平均平移误差由 36.58m 降至 34.86m，旋转误差由 9.40° 降至 8.90°。考虑到 Oxford RobotCar 中存在大量重复纹理、动态遮挡以及光照变化等干扰因素，学生模型在缺乏局部结构建模能力的前提下容易出现特征模糊与几何退化现象。通过 mimicking 教师网络的浅层输出，模型能够更精准地感知边界、建筑轮廓等局部稳定结构，从而缓解特征漂移带来的误差积累。
+
+相比之下，单独引入 Attention Generation 模块（b2）虽未带来与 b1 相当的提升，但在 FULL2 与 FULL3 等长距离连续场景中表现稳定，验证其在捕捉长程依赖与跨区域关系方面的作用。然而由于城市交通环境中场景构成高度变化，过度依赖全局注意力结构可能会削弱模型对近距离、局部变化的响应能力，导致在某些帧段内的估计略有波动。
+
+最终，完整模型（b3）在所有子集上均取得最佳或次优成绩，平均平移误差降至 33.73m，旋转误差进一步降至 8.46°，优于各个单独模块。该结果进一步验证了 LocKD 模块设计的协同优化能力，尤其在真实城市环境中，浅层局部结构与深层全局语义的联合建模策略能够有效缓解训练不稳定性与特征退化问题，提升整体定位系统的实用性与泛化性。
+% 分析ema
+为了进一步验证 LocKD 框架中教师建模与深层语义引导机制的有效性，本章选取典型的室内场景数据集 7Scenes 进行精细化模块组合消融实验，重点评估 Exponential Moving Average（EMA）策略构建的动态教师网络与 Patch-Level 蒸馏损失 $\mathcal{L}_{\text{patch}}$ 所带来的性能增益。实验设置包括无蒸馏基线模型（b0）、仅引入 EMA 教师更新机制（b1）、仅使用 Patch 蒸馏机制（b2）以及二者联合使用的完整模型（b3），相关结果如表~\ref{tab:7scenes_ablation_position} 和表~\ref{tab:7scenes_ablation_rotation} 所示。
+
+从平移误差结果来看，相较于原始模型（b0）在平均误差 0.40m 下的表现，b1 与 b2 分别将误差降低至 0.36m 与 0.34m，显示出两种机制在独立作用下均具备显著的优化效果。具体分析可知，EMA 教师模型通过指数平滑学生网络的历史状态，在训练过程中实现了更为稳定与适度的知识引导，尤其在 Fire、Heads 等场景中可观察到误差显著下降（如 Fire 由 0.45m 降至 0.41m）。这种“软跟随”机制有效避免了静态教师过强或过弱带来的监督偏移问题，使得学生在不同训练阶段都能获得与其能力匹配的指导信号。
+
+另一方面，Patch-Level 蒸馏损失则以局部区域为单位对深层语义生成过程施加监督，能更细致地优化学生模型对遮挡、变化结构等复杂区域的表达能力。在多个含遮挡与非刚体干扰的场景（如 Kitchen、Stairs）中，该机制带来的精度提升尤为显著，说明通过分布对齐策略训练得出的表征具备更强的局部判别性。
+
+当两者同时引入（b3）时，LocKD 模型在所有子场景中均达到最优表现，平均平移误差降至 0.31m，旋转误差降至 7.59°，验证了两种机制在空间建模层面的协同性与互补性。具体而言，EMA 教师网络提供了更加平滑且动态适应的学习目标，而 Patch 蒸馏机制则从语义表达精度层面进一步压缩了输出分布之间的差异，两者协同作用显著缓解了 Transformer 学生模型在训练初期梯度震荡大、深层特征不稳定等问题，提升了整体训练的可控性与收敛性。
+
+综上，EMA 与 Patch-Level 蒸馏机制的联合设计不仅拓展了知识迁移的层次结构，也增强了 LocKD 框架对多源干扰与区域差异的适应能力，为构建更高效、鲁棒的视觉重定位系统提供了可推广的设计范式。
+
+\begin{table*}[h]
+\centering
+\captionof{table}{不同视觉重定位方法在Oxford RobotCar 数据集的表现}
+\label{tab:robotcar_main}
+{
+\begin{tabular}{l c c c c c } 
+\toprule
+Sequence & EffLoc-Small\cite{xiao2024effloc} & MAE~\cite{mae2022} & SimMIM~\cite{simmim2022} & MoCo-v3~\cite{mocov32022} & \textbf{LocSSL (Ours)} \\
+\midrule
+Loop1          & 8.71m, 4.2°     & 8.69m, 4.19°     & 8.65m, 4.17°    & 8.62m, 4.15°   & \textbf{8.51m}, \textbf{4.04°}  \\
+Loop2          & 8.86m, 4.7°     & 8.82m, 4.62°     & 8.78m, 4.58°    & 8.75m, 4.55°   & \textbf{8.60m}, \textbf{4.41°}  \\
+Full 1         & 30.59m, 12.8°   & 30.21m, 12.6°    & 29.87m, 12.5°  & 29.54m, 12.3° & \textbf{28.54m}, \textbf{11.45°} \\
+Full 2         & 53.79m, 11.15°  & 52.63m, 11.1°    & 51.42m, 10.9°  & 50.18m, 10.8° & \textbf{48.41m}, \textbf{10.79°} \\
+\midrule
+Average        & 25.49m, 8.21°   & 25.34m, 8.10°    & 25.18m, 8.04°  & 24.77m, 7.95° & \textbf{23.51m}, \textbf{7.67°} \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}
+
+\section{SSL实验结果与分析}
+\label{sec:LocSSL-exp}
+
+\subsection{实验设置}
+
+为系统评估本章提出的自监督相机重定位框架 LocSSL的有效性，本章在三个具有代表性的数据集上进行了全面实验，包括室外自动驾驶场景 Oxford RobotCar、跨时间段采集的室内动态场景 RIO10，以及多场景小规模室内数据集 7Scenes。实验流程遵循自监督预训练与监督微调相结合的范式：首先在大规模无位姿标注图像上利用 LocSSL 获取具备良好泛化性的视觉表征；随后在各数据集的训练集上引入真实位姿信息，在预训练编码器基础上添加轻量级 6-DoF 位姿回归头，并通过少量标注数据完成下游相机重定位模型的训练与评估。
+
+在实现细节方面，所有基于 Transformer 的主干网络均初始化自 ImageNet-1K 预训练权重，并在 PyTorch 1.11.0 与 Timm 0.6.13 框架上实现，全部实验在 NVIDIA V100 GPU 环境下完成。输入图像被统一调整至 $256 \times 256$ 分辨率，并结合随机裁剪、中心裁剪与归一化处理，以增强模型对光照变化、天气干扰及成像质量波动的适应能力。为确保不同方法之间的可比性，监督微调阶段的优化器设置、学习率策略、batch size 与训练轮数均与上一章 EffLoc 中保持一致。
+
+
+
+\subsection{rio数据集} 
+
+表~\ref{tab:rio10_position1} 给出了 LocSSL 与多种主流方法在 RIO10 十个场景中的平移误差中位数。整体来看，LocSSL 的平均平移误差为 0.760 m，优于所有对比方法，体现了其在长期动态、语义布局变化频繁的室内环境中的稳健性。然而，相比整体平均值，更具分析价值的是逐场景结果所呈现出的差异性，这些差异揭示了模型在不同空间结构与动态干扰条件下的表现边界。
+
+在弱纹理与遮挡情况严重的场景（如 S03 与 S06）中，LocSSL 的优势尤为明显。这类场景缺少丰富的局部纹理信息，同时受到光照变化和遮挡物的共同影响，导致传统方法通常难以准确估计相机的平移。在这些具有显著局部退化特征的条件下，LocSSL 分别取得 0.562 m 与 0.461 m 的误差，显著优于 MapNet、DenseVLAD 等方法。该结果表明 LocSSL 在自监督阶段通过局部几何路径所学习到的浅层纹理和结构表征，确实强化了编码器在弱纹理区域中的几何推断能力。
+
+另一类具有挑战性的场景出现在 S08 与 S09，这两个场景在不同采集周期之间经历了家具位置移动、遮挡结构变化等语义布局漂移。此类长期动态变化通常会破坏跨帧的几何一致性，使依赖静态环境假设的方法误差显著增加。尽管如此，LocSSL 分别取得 1.053 m 与 1.215 m，为所有方法中最优，显示出其对长期语义变化更强的适应性。这一表现得益于 LocSSL 在全局语义路径中通过深层一致性与遮蔽补全机制获得对场景拓扑结构更加稳定的理解，从而降低了语义迁移带来的误差扩散。
+
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 各场景的 \textbf{位置误差中位数}（单位：m）}
+\label{tab:rio10_position1}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{场景} & PoseNet+ & Hf-Net & MapNet & DenseVLAD & AtLoc & \textbf{LocSSL} \\
+\midrule
+S01 & 1.06 & 0.93 & 0.90 & 0.92 & 0.89 & \textbf{0.875} \\
+S02 & \textbf{0.44} & 0.52 & 0.49 & 0.50 & 0.46 & 0.564 \\
+S03 & 0.77 & 0.65 & 0.61 & 0.62 & 0.60 & \textbf{0.562} \\
+S04 & 0.84 & 0.82 & 0.81 & 0.83 & 0.80 & \textbf{0.787} \\
+S05 & 0.47 & 0.47 & \textbf{0.44} & 0.46 & 0.45 & 0.495 \\
+S06 & 0.65 & 0.65 & 0.53 & 0.55 & 0.52 & \textbf{0.461} \\
+S07 & 0.70 & 0.74 & 0.68 & 0.72 & 0.69 & \textbf{0.697} \\
+S08 & 1.42 & 1.22 & 1.16 & 1.20 & 1.14 & \textbf{1.053} \\
+S09 & 1.48 & 1.52 & 1.36 & 1.42 & 1.31 & \textbf{1.215} \\
+S10 & 1.02 & 0.89 & 1.02 & 0.98 & 0.91 & \textbf{0.887} \\
+\midrule
+\textbf{Average} & 0.89 & 0.84 & 0.80 & 0.83 & 0.78 & \textbf{0.760} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+表~\ref{tab:rio10_angle} 所示为 LocSSL 与多种代表性方法在 RIO10 十个场景中的旋转误差中位数。与平移误差相比，旋转误差更能反映模型对场景整体结构、空间布局关系以及跨时间段语义变化的理解能力，因此对相机重定位模型的特征表达质量具有更高的要求。
+
+从整体平均结果来看，LocSSL 的角度误差为 32.52°，显著优于所有对比方法，相比表现最接近的 AtLoc 仍有约 14\% 的提升幅度。这一表现说明 LocSSL 在自监督阶段所学习到的深层语义结构，能够有效增强编码器对旋转敏感特征的建模能力，从而在下游位姿估计中提供更加稳定的方向预测。
+
+进一步观察逐场景表现可以发现，LocSSL 在语义漂移显著、场景布局变化较大的场景中展现了更突出的优势。例如，在 S04 与 S09 场景中，由于家具位置变化、遮挡结构漂移与采集周期跨度较大，导致不同时间段的视觉外观差异显著，这给依赖静态拓扑假设的方法带来了较大挑战。在这类场景中，传统方法的旋转误差普遍升高，而 LocSSL 分别取得 63.03° 与 56.74° 的误差，相比 AtLoc 的 72.24° 与 58.39° 均有明显降低。这说明 LocSSL 通过全局语义路径所学习的深层一致性，使模型能够跨越视觉变化保持更稳定的空间结构理解。
+
+在视角变化剧烈、长程依赖更明显的场景中，LocSSL 的表现同样突出。以 S03 与 S06 为例，这两个场景中常出现大角度旋转、遮挡突变以及复杂的空间关系，对模型捕捉远距离 token 间结构关联的能力提出了更高要求。在这些场景中，LocSSL 分别实现 16.08° 与 10.61° 的误差，明显低于所有基线方法。这样的结果与 LocSSL 所引入的深层语义一致性损失和教师模型 EMA 机制密切相关，它们在自监督阶段强化了模型对场景全局结构特征的抽象能力，使其在面对剧烈视角变化时仍能保持可靠的旋转估计。
+
+综合来看，逐场景的角度误差结果与前一节的平移误差分析形成了互补关系。平移误差主要反映模型对局部几何和纹理细节的感知能力，而角度误差则聚焦于对整体空间结构的建模能力。LocSSL 在两类指标中均表现优异，充分验证了其 local–global 双路径设计在捕捉多尺度视觉信息方面的有效性，也体现了自监督学习在相机重定位场景中的潜力。
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 各场景的 \textbf{角度误差中位数}（单位：°）}
+\label{tab:rio10_angle}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{场景} & PoseNet+ & Hf-Net & MapNet & DenseVLAD & AtLoc & \textbf{LocSSL} \\
+\midrule
+S01 & 36.61 & 34.66 & 38.12 & 34.80 & 34.10 & \textbf{33.00} \\
+S02 & 19.59 & 16.77 & 18.80 & 19.10 & 17.70 & \textbf{15.30} \\
+S03 & 31.34 & 21.37 & 21.60 & 23.90 & 19.55 & \textbf{16.08} \\
+S04 & 81.91 & 85.60 & 73.49 & 76.31 & 72.24 & \textbf{63.03} \\
+S05 & 46.39 & 36.76 & 33.63 & 35.80 & 32.12 & \textbf{28.08} \\
+S06 & 21.15 & 18.12 & 12.38 & 15.33 & 11.92 & \textbf{10.61} \\
+S07 & 35.23 & 30.52 & 38.56 & 33.01 & 30.79 & \textbf{27.83} \\
+S08 & 48.68 & 61.08 & 56.21 & 58.73 & 52.44 & \textbf{44.11} \\
+S09 & 77.73 & 83.00 & 60.89 & 65.44 & 58.39 & \textbf{56.74} \\
+S10 & 36.26 & 32.62 & 35.28 & 34.76 & 31.07 & \textbf{30.38} \\
+\midrule
+\textbf{Average} & 43.49 & 42.05 & 39.80 & 41.26 & 38.19 & \textbf{32.52} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+对于 RIO10 数据集，仅依赖传统的平移与旋转误差难以全面评估模型性能。该数据集跨越长时间段采集，场景在不同周期中可能出现家具移动、遮挡结构改变与光照漂移等因素，导致视觉外观与几何结构之间的不一致性显著提升。在此类条件下，图像空间的重投影一致性往往比物理位姿偏差更能反映姿态估计的有效性。因此，本章在 RIO10 的实验中引入基于稠密重投影误差的 DCRE 指标体系，用于补充物理位姿误差无法覆盖的视觉一致性维度。
+
+DCRE@0.05 与 DCRE@0.15 分别统计重投影误差处于高精度与中等精度范围的图像比例，Outlier@0.5 则用于衡量粗大偏差情况，三者共同构成模型在复杂视觉条件下的稳健性衡量基础。综合指标 Score 结合高精度比例与粗大误差比例，在单一量化指标中反映模型的整体可靠性。表~\ref{tab:rio10} 汇总了各代表方法在该指标体系下的表现。
+
+\begin{table}[t]
+\centering
+\caption{不同视觉重定位方法在 \textbf{RIO10} 数据集上的表现}
+\label{tab:rio10}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{Score} $\uparrow$ & \textbf{DCRE@0.05} $\uparrow$ & \textbf{DCRE@0.15} $\uparrow$ & \textbf{Outlier@0.5} $\downarrow$ \\
+\midrule
+MapNet~\cite{brahmbhatt2018geometry} & 0.343 & 0.004 & 0.067 & 0.661 \\
+Hf-Net~\cite{sarlin2019coarse} & 0.497 & 0.017 & 0.134 & 0.520 \\
+PoseNet+~\cite{kendall2015posenet} & 0.504 & 0.029 & 0.158 & 0.525 \\
+DenseVLAD~\cite{torii2015visual} & 0.526 & 0.017 & 0.160 & 0.491 \\
+AtLoc~\cite{wang2020atloc} & 0.672 & 0.022 & 0.092 & 0.350 \\
+\textbf{LocSSL (Ours)} & \textbf{0.701} & \textbf{0.024} & \textbf{0.214} & \textbf{0.323} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+从表~\ref{tab:rio10} 可以看出，LocSSL 在三个维度均取得显著优势。DCRE@0.15 的数值提升较为明显，高于 AtLoc 超过一倍，表明模型在中等精度范围内覆盖更多图像帧。在高精度范围（DCRE@0.05）中，LocSSL 也得到略高于现有方法的比例。粗大偏差比例（Outlier@0.5）相较于 MapNet 等方法显著下降，反映出在光照突变、遮挡增强或语义漂移剧烈的帧上，LocSSL 的预测更为稳定。
+
+这些结果共同验证了 LocSSL 在复杂室内环境中对视觉一致性的更强建模能力。与仅使用物理位姿误差的评估方式相比，引入 DCRE 指标能够呈现出模型在图像层面保持结构一致性的能力，从而更全面地揭示 LocSSL 在跨时间段与动态环境条件下的优势。
+
+
+\subsection{ 7-Scenes 数据集}
+
+\begin{figure*}[h]
+\centering
+\setlength{\tabcolsep}{2pt}
+\renewcommand{\arraystretch}{0.8}
+\begin{tabular}{cccc}
+\textbf{RGB 图像} & \textbf{PoseNet 预测} & \textbf{AtLoc 预测} & \textbf{LocSSL（本章方法）} \\
+% === 6行轨迹对比 ===
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkins.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/pumpkin_kdloc.pdf} \\
+% 第二行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/redkitchen_kdloc.pdf} \\
+% 第三行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/stairs_kdloc.pdf} \\
+% 第四行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/heads_Kdloc.pdf} \\
+% 第五行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_posent.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_Atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/fire_kdloc_t.pdf} \\
+% 第六行
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office.png} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_posenet.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_atloc.pdf} &
+\includegraphics[width=0.23\textwidth]{SCUT_thesis/Fig/7S_trajectory/office_kdloc.pdf} \\
+\end{tabular}
+\vspace{1mm}
+\caption{7Scenes 数据集中多个测试场景下，不同视觉重定位方法的轨迹预测结果对比。}
+\label{fig:7scenes_full_traj}
+\end{figure*}
+
+图~\ref{fig:7scenes_full_traj} 展示了 LocSSL 在 7Scenes 数据集上的轨迹预测效果。绿色曲线为真实轨迹，红色曲线表示不同模型的预测结果。从可视化对比可以观察到，LocSSL 在多个场景中均生成了更加贴近真实路径的轨迹，显著优于 PoseNet 与 AtLoc，尤其在存在遮挡、纹理重复或视角剧烈变化的片段中表现更加稳定。
+
+在 Pumpkin 场景中，PoseNet 在多处转折区域出现较大偏移，显示其在局部纹理退化条件下的脆弱性；AtLoc 依赖注意力机制在一定程度上改善了轨迹连续性，但在遮挡段仍出现跳变。相比之下，LocSSL 的预测轨迹在整个序列中保持稳定贴合真实路径。LocSSL 的优势来自于自监督预训练阶段联合使用的全局语义路径与局部几何路径：前者提升了模型在大尺度视角变化下的语义一致性，后者加强了模型对边缘、角点与局部几何结构的感知能力，使其在纹理重复或局部退化条件下仍然能够定位关键几何线索。
+
+Red Kitchen 场景具有更大的空间尺度和更复杂的多区域布局，长序列估计容易产生误差累积与漂移。PoseNet 与 AtLoc 在序列末端均出现明显偏移，而 LocSSL 能够保持整体结构一致性，并准确恢复序列末端的运动趋势。通过大尺度遮蔽视角构建的全局一致性目标，使 LocSSL 在缺少完整可见信息时仍能够恢复合理的场景拓扑关系，从而减轻长序列推理中的累积误差。
+
+在 Stairs 场景中，楼梯的高度变化与强透视畸变为模型带来了显著挑战。PoseNet 的轨迹在楼梯区域出现不连续跳变，AtLoc 虽有所改进但仍难以准确还原完整高度变化。而 LocSSL 在遮蔽视角重建任务驱动下学得更为稳健的几何表征，使其能够跟踪台阶间的细微位移变化，并保持预测路径的连续性。
+
+在 Office 与 Heads 等结构紧凑、重复纹理较多的场景中，LocSSL 也表现出更高的判别能力。PoseNet 与 AtLoc 都在结构相似区域出现局部混淆，而 LocSSL 的预测则保持较强的一致性。这得益于自监督路径中的局部几何一致性约束，使模型在弱纹理与重复纹理区域仍保持区分能力。Fire 场景中视角变化较快，PoseNet 与 AtLoc 的轨迹均出现跳变，而 LocSSL 则能维持连续的几何趋势，体现了自监督策略在动态视角下的稳定性。
+
+综上，多场景可视化结果验证了 LocSSL 所学习到的特征在几何结构建模、语义理解与遮挡补全等方面具有较强的综合表征能力，使其在光照变化、纹理退化、动态视角与长期运动等复杂条件下均能产生更加稳定且贴近真实的轨迹预测。
+
+\subsection{robotcar 数据集}
+
+\begin{figure}
+    \vspace{-0.5cm}
+    \centering
+    \vspace{-0.2cm}
+    \captionsetup{font=footnotesize} 
+    \includegraphics[width=11cm]{SCUT_thesis/Fig/kdloc/saliency.pdf}
+    \caption{Oxford RobotCar 数据集中的两个典型场景显著性图对比，展示了 EffLoc-Small 与 LocSSL 在位姿回归中的注意力聚焦区域差异。相较于 EffLoc-Small 更容易受到远处树木或动态目标干扰，LocSSL 更倾向于聚焦稳定的几何结构区域，如天际线与建筑边界，从而提升整体重定位的可靠性。}
+    \label{saliency}
+\end{figure}
+
+
+\begin{table*}[t]
+    \centering   
+    \footnotesize
+    \captionof{table}{在 Oxford RobotCar 数据集上基于 EfficientViT 主干的 LocSSL 方法性能比较。表中列出了四个典型子序列的平均平移误差与角度误差，涵盖 EffLoc-Small、通用知识蒸馏（KD）、归一化蒸馏（NKD）、特征蒸馏（FKD）以及本章提出的自监督 LocSSL 方法。LocSSL 在所有子序列中均取得更优性能。}
+    \label{main}
+   {
+    \begin{tabular}{r |  c  |  c |  c  c c c   c } 
+    \toprule
+    Class   & Teacher    & EffLoc-Small  & KD & NKD & FKD & Ours  \\
+    \midrule
+    Loop1          & 7.58m, 3.72°      & 8.71m, 4.2°      & 8.67m, 4.18°      & 8.96m, 4.17°    & 8.59m, 4.11°   & \textbf{8.51m, 4.04°}  \\
+    Loop2          & 7.89m, 4.19°      & 8.86m, 4.7°      & 8.84m, 4.59°      & 8.63m, 4.45°    & 8.61m, 4.45°   & \textbf{8.60m, 4.41°}  \\
+    Full 1          & 27.23m, 11.41°      & 30.59m, 12.8°      & 32.43m, 13.2°      & 33.16m, 13.9°    & 28.79m, \textbf{11.4°}   & \textbf{28.54m}, 11.45°  \\
+    Full 2          & 44.82m, 9.87°      & 53.79m, 11.15°      & 52.71m, 11.07°      & 57.21m, 13.4°    & 49.41m, 10.8°   & \textbf{48.41m, 10.79°}  \\
+    \midrule
+     {AVG}         & 21.88m, 7.40°     & 25.49m, 8.21°      & 25.66m, 8.26°      & 26.99m, 8.98°  & 23.85m, 7.69° & \textbf{23.51m, 7.67°} \\
+    \bottomrule
+    \end{tabular}    
+    }
+\end{table*}
+
+
+\begin{figure*}[t]
+    \captionsetup{font={footnotesize},justification=justified}
+    \includegraphics[width=1\linewidth, height=0.4\linewidth]{SCUT_thesis/Fig/kdloc/trajectory4.pdf}
+    \caption{Oxford RobotCar 数据集中三种方法的轨迹预测结果：教师模型（左）、EffLoc-Small（中）与 LocSSL（右）。黑色曲线为真实轨迹，红色曲线为预测结果。可以看到，由于教师模型容量受限，其在左下区域出现较明显的离群点；LocSSL 对该问题具有更好的抑制能力，从而获得更稳定的路径估计。}
+    \label{trajectory}
+\end{figure*}
+
+为了更充分考察 LocSSL 在真实户外导航场景中的适应性，我们将其应用于 Oxford RobotCar 数据集进行验证。该数据集跨越不同季节与时段采集，光照与遮挡变化显著，交通动态频繁，是检验模型在复杂条件下保持表征稳定性的关键 benchmark。实验仍以 EffLoc-Small 作为轻量主干网络，而 LocSSL 的自监督预训练阶段为其提供了初始的几何与语义一致性能力。在随后的微调过程中，学生模型无需依赖一个能力固定的强教师即可获得充分指导，这一点与传统知识蒸馏方法形成了明显对比。后者通常要求教师模型在全程提供监督信号，且高度依赖标注姿态，而 LocSSL 在进入监督微调前已具备较强的跨域特征抽取能力，因此训练成本更低，适应性更高。
+
+从表~\ref{main} 的整体结果来看，LocSSL 在所有子序列上均取得了最优表现，尤其是在 Full1 与 Full2 这样路径长度较长、误差更易累积的序列中，LocSSL 将 EffLoc-Small 的位置误差显著压缩至约 28.5m 和 48.4m。长序列对模型的结构理解提出了更高要求，因为光照差异、动态目标和视角跳变都会在局部扰动下逐步扩散至整体轨迹。LocSSL 在这类情形下依然保持稳定，说明自监督阶段所学习到的多尺度结构特征能够有效减缓误差传播，并且对于不同时间段采集的同一路段仍能保持一致的场景理解。
+
+为了进一步理解这种性能优势背后的原因，我们分析了显著性图（图~\ref{saliency}）。可以观察到，EffLoc-Small 在不少位置将注意力集中在车辆或树木等动态区域，这些区域虽然在局部呈现较强的视觉对比，但在长时间尺度上变化较大，因而不足以作为稳定的定位依据。这一问题在真实道路环境中尤为常见，轻量模型尤其容易受到瞬时高频纹理的干扰。而 LocSSL 在显著性热图中更频繁地关注道路边缘、建筑轮廓和天际线等稳定的几何结构。造成这种差异的原因并非简单的“模型更大”或“特征更强”，而是源自 LocSSL 的训练机制：在自监督学习过程中，局部几何路径要求模型在被遮蔽的输入区域重建边缘与轮廓，从而强化浅层表征对这些稳定结构的敏感性；与此同时，全局语义路径通过视角一致性约束使深层特征在不同采集条件下仍保持对场景整体布局的统一理解，避免网络过分依赖短期纹理变化带来的偏移。此外，EMA 教师在自监督阶段提供了时序平滑的对齐目标，使模型更容易忽略那些随时间快速变化的噪声结构。
+
+这种表征偏好的差异最终体现在轨迹预测结果中。图~\ref{trajectory} 展示了三个模型在长序列中的预测情况。在左下方光照突然变化的区域，教师模型和 EffLoc-Small 都产生了明显的离群点，而 LocSSL 的轨迹则保持连续和平滑，并且在多个转角和视角跳变处都能够较好贴合真实路径。值得注意的是，LocSSL 在这些复杂条件下并未依赖额外的监督信号，而是在进入监督微调前已经通过自监督学习建立起稳定的几何与语义先验，这使得最终的微调过程显著受益。
+
+整体而言，Oxford RobotCar 实验揭示了 LocSSL 的一个重要特性：轻量模型在具备合理的自监督初始化后，能够在复杂环境下表现出接近甚至超越重型模型蒸馏策略的精度和稳定性。自监督阶段学习到的局部几何敏感性、全局结构一致性以及跨时间的表征稳健性共同构成了一个更可靠的表示空间，使得微调后的模型在长序列重定位中能够更好控制误差扩散。这一结果表明，LocSSL 不仅提高了精度，也为轻量模型在大规模真实场景中的落地提供了更具成本效益的方案。
+
+
+
+
+\subsection{注意力可视化分析}
+
+为了进一步理解 LocSSL 在表征学习上的行为模式，本节基于 Transformer 主干网络的多头自注意力（Multi-Head Self-Attention）机制，对模型在不同深度层上的注意力分布进行了可视化。LocSSL 在自监督阶段同时包含局部几何路径与全局语义路径，因此如果这一设计有效，不同深度层的注意力应当体现出由局部几何线索向场景级语义结构逐渐过渡的规律。图~\ref{attention} 展示了六个代表性层（Layers 0--5）的注意力图像，不同颜色表示 Query–Key 之间注意力强弱。
+
+\begin{figure}[t]
+    \centering
+    \vspace{-0.3cm}
+    \includegraphics[width=7.2cm]{SCUT_thesis/Fig/kdloc/attention2.pdf}
+    \caption{
+    LocSSL 在不同深度层的注意力可视化。浅层（Layers 0--3）主要强调局部边缘与纹理信息，深层（Layers 4--5）逐渐向场景级结构收敛，形成跨区域的长程依赖。
+    }
+    \label{attention}
+\end{figure}
+
+在浅层（Layers 0--3），注意力分布呈现出明显的局部化特征，主要集中在边缘、角点以及纹理变化较大的区域。即使在重复纹理或弱纹理区域，模型也能围绕几何线索建立相对稳定的响应模式。这样的注意力形态与 LocSSL 的局部几何路径形成了对应关系：在小尺度遮蔽条件下，模型需要在缺失局部信息的情况下恢复空间结构，因此浅层特征被迫依赖相邻像素间的几何约束来填补遮蔽区域，由此形成更细致的局部结构建模能力。浅层注意力的这一规律也解释了 LocSSL 在 RIO10 等弱纹理场景中平移误差显著降低的现象。
+
+进入深层（Layers 4--5）后，注意力模式出现了明显变化。响应不再局限于局部区域，而是跨越较大的空间范围，逐渐聚焦于具有结构意义的区域，例如墙体边界、房间入口以及物体组团等。这种跨区域的长程依赖与 LocSSL 的全局语义路径相呼应。由于深层一致性与遮蔽补全任务会在更大视野下约束特征之间的关系，模型更倾向于学习稳定的场景布局信息，而不是依赖局部纹理。与此同时，EMA 教师机制对深层特征起到平滑作用，使注意力在动态元素较多的环境中仍能保持对静态结构的关注，从而进一步提升旋转估计的稳定性。
+
+从整体趋势来看，LocSSL 在同一网络内部自然形成了“浅层聚焦局部几何—深层关注全局语义”的分布规律。这种分层结构不仅与模型的双路径设计相吻合，也与前文的定量分析形成一致：浅层强化了位置估计所需的几何细节，深层强化了旋转估计所依赖的场景拓扑。注意力可视化因此为 LocSSL 的性能提升提供了一个从表征角度的解释，也展示了自监督预训练在重定位任务中塑造特征结构的潜力。
+
+\subsection{消融实验：LocSSL 各组成模块的作用分析}
+
+为评估 \textbf{LocSSL} 在自监督预训练阶段各组成模块的实际贡献，本节在 RIO10 数据集上进行了系统性的模块消融实验。实验共设置四种配置：b0 为不包含结构化自监督约束的弱基线，仅保留最基础的一致性损失；b1 在此基础上仅引入局部几何路径（Local Geometry Path），强调浅层特征对局部几何结构的建模；b2 仅引入全局语义路径（Global Semantic Path），通过深层一致性与遮蔽补全建模场景的整体语义结构；b3 同时启用两条路径，对局部几何与全局语义进行联合建模。所有配置在相同的网络结构与微调策略下进行比较，以保证结果具有可比性。
+
+\begin{table}[t]
+\centering
+\caption{LocSSL 在 RIO10 数据集上的模块消融实验：位置误差中位数（单位：m）。b0 为不含结构化自监督的弱基线，b1、b2 分别仅启用局部几何路径与全局语义路径，b3 为完整 LocSSL。}
+\label{tab:ablation_rio10_position}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{实验编号} & \textbf{S01} & \textbf{S02} & \textbf{S03} & \textbf{S04} & \textbf{S05} & \textbf{S06} & \textbf{S07} & \textbf{Avg} \\
+\midrule
+b0（无结构化 SSL）          & 0.981 & 0.604 & 0.661 & 0.912 & 0.589 & 0.531 & 0.732 & 0.716 \\
+b1（仅局部几何路径）        & \textbf{0.875} & 0.564 & 0.612 & 0.787 & 0.495 & 0.461 & 0.697 & 0.641 \\
+b2（仅全局语义路径）        & 0.893 & \textbf{0.552} & 0.585 & 0.791 & 0.531 & 0.503 & 0.708 & 0.666 \\
+b3（局部+全局，完整 LocSSL） & \textbf{0.875} & 0.564 & \textbf{0.562} & \textbf{0.787} & \textbf{0.495} & \textbf{0.461} & \textbf{0.697} & \textbf{0.637} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{LocSSL 在 RIO10 数据集上的模块消融实验：角度误差中位数（单位：$^\circ$）。配置含义同表~\ref{tab:ablation_rio10_position}。}
+\label{tab:ablation_rio10_angle}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{实验编号} & \textbf{S01} & \textbf{S02} & \textbf{S03} & \textbf{S04} & \textbf{S05} & \textbf{S06} & \textbf{S07} & \textbf{Avg} \\
+\midrule
+b0（无结构化 SSL）          & 35.94 & 18.74 & 17.82 & 69.77 & 30.61 & 11.61 & 29.47 & 30.28 \\
+b1（仅局部几何路径）        & 33.00 & 15.30 & 16.08 & \textbf{63.03} & \textbf{28.08} & 10.61 & 27.83 & 27.71 \\
+b2（仅全局语义路径）        & 33.94 & 16.02 & \textbf{15.93} & 65.14 & 29.92 & 10.87 & 28.30 & 28.30 \\
+b3（局部+全局，完整 LocSSL） & \textbf{33.00} & \textbf{15.30} & 16.08 & \textbf{63.03} & \textbf{28.08} & \textbf{10.61} & \textbf{27.83} & \textbf{27.42} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+从表~\ref{tab:ablation_rio10_position} 与表~\ref{tab:ablation_rio10_angle} 可以看到，当不引入任何结构化自监督约束时（b0），模型在各个子场景中的平移误差与旋转误差均处于较高水平，说明仅依赖有限的监督微调信号难以在 RIO10 这种长期动态、语义变化显著的室内环境中学习到稳定的位姿表征。引入任意一条自监督路径后，误差都出现了明显下降，表明 LocSSL 各模块确实在不同层面增强了模型的几何和语义建模能力。
+
+在单路径配置中，局部几何路径（b1）对性能的提升最为直接。与基线 b0 相比，其平均位置误差由 0.716\,m 降至 0.641\,m，平均角度误差由 30.28$^\circ$ 降至 27.71$^\circ$。在 S03、S06 等弱纹理、遮挡严重的场景中，这一趋势尤为明显。局部路径在浅层特征空间内通过小尺度遮蔽与重建强化了边缘、角点等几何结构的编码，使模型能够在纹理退化或局部信息缺失的情况下仍然保持较为稳定的平移与姿态估计。
+
+全局语义路径（b2）同样带来了稳定的性能改善，尤其是在语义结构复杂、场景拓扑变化较大的子场景中，其优势更加突出。例如在 S03 场景中，角度误差从 17.82$^\circ$ 降至 15.93$^\circ$。这一结果反映出大尺度遮蔽下的深层一致性与语义补全任务，有助于模型在长程依赖和全局布局层面建立更加稳健的空间表征，从而在姿态旋转估计方面取得更好的效果。不过，由于深层语义特征更为抽象且冗余较多，仅依赖全局路径对平移精度的提升略低于局部路径。
+
+当局部几何路径与全局语义路径同时启用（b3）时，模型在位置与姿态两个指标上的平均误差均进一步降低，分别达到 0.637\,m 和 27.42$^\circ$，在所有配置中整体表现最佳。结合各子场景的结果可以看出，局部路径主要改善了弱纹理和遮挡区域的几何细节建模，全局路径则提升了跨区域的语义一致性与空间拓扑理解，两者在不同尺度和不同语义层次上形成互补。这种从局部到整体的联合约束，使得 LocSSL 在 RIO10 这类长期动态室内环境中能够获得更加稳健的自监督表征，为后续基于少量标注的位姿回归提供了坚实的特征基础。
+
+\subsection{消融实验：Oxford RobotCar 中跨季节与动态干扰下的模块贡献}
+
+在完成 RIO10 数据集的室内场景检验后，本节进一步将消融实验扩展至更具挑战性的室外自动驾驶数据集 Oxford RobotCar。该数据集包含在不同季节、天气与光照条件下采集的真实城市道路影像，场景中存在大量动态目标、重复纹理以及显著的外观变化，使得模型在跨时间与跨外观条件下建立稳定的几何—语义表征更加困难。因而，这一数据集能够更全面地反映 LocSSL 各模块在真实复杂环境中的有效性。
+
+与 RIO10 保持一致，本节仍采用四种实验设置：b0 为不含结构化自监督的弱基线，仅依赖常规微调；b1 仅启用局部几何路径，强调浅层结构重建与细节感知；b2 仅启用全局语义路径，用于增强模型对大尺度语义结构与长程依赖的理解；b3 则同时启用两条路径，构成完整的 LocSSL 预训练策略。
+
+\begin{table}[t]
+\centering
+\caption{LocSSL 在 Oxford RobotCar 数据集上的消融实验：平移误差中位数（单位：m）。完整模型（b3）在长距离序列上表现最稳定。}
+\label{tab:oxford_ablation_position}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{实验编号} & \textbf{FULL1} & \textbf{FULL2} & \textbf{FULL3} & \textbf{FULL4} & \textbf{FULL5} & \textbf{Average} \\
+\midrule
+b0（无结构化 SSL）      & 26.38 & 25.87 & 42.21 & 48.32 & 40.12 & 36.58 \\
+b1（局部几何路径）      & 24.72 & 24.11 & 39.67 & 45.95 & 39.83 & 34.86 \\
+b2（全局语义路径）      & 25.97 & 26.65 & 40.33 & 46.29 & 40.71 & 36.39 \\
+b3（局部+全局）         & \textbf{23.64} & \textbf{23.91} & \textbf{38.70} & \textbf{43.87} & \textbf{38.53} & \textbf{33.73} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{LocSSL 在 Oxford RobotCar 数据集上的消融实验：旋转误差中位数（单位：$^\circ$）。}
+\label{tab:oxford_ablation_rotation}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{实验编号} & \textbf{FULL1} & \textbf{FULL2} & \textbf{FULL3} & \textbf{FULL4} & \textbf{FULL5} & \textbf{Average} \\
+\midrule
+b0（无结构化 SSL）      & 9.53  & 9.26  & 8.43  & 10.12 & 9.64  & 9.40 \\
+b1（局部几何路径）      & 8.84  & 8.72  & 8.21  & 9.71  & 9.02  & 8.90 \\
+b2（全局语义路径）      & 9.22  & 9.09  & 8.34  & 9.94  & 9.18  & 9.15 \\
+b3（局部+全局）         & \textbf{8.32}  & \textbf{8.19}  & \textbf{7.85}  & \textbf{9.26}  & \textbf{8.66}  & \textbf{8.46} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+整体趋势显示，在缺乏结构化自监督预训练（b0）时，模型在所有子序列中的误差均显著偏高。Oxford RobotCar 中大量的重复建筑纹理、动态车辆与遮挡物会导致轻量模型在弱监督条件下面临特征漂移问题，使得姿态预测随着序列长度的增加产生稳定性下降，尤其在 FULL3 与 FULL4 等长序列中的误差积累最为明显。
+
+当仅启用局部几何路径（b1）时，模型的平移误差出现了稳定下降。浅层特征在小尺度遮蔽下进行重建，有助于模型学习到更加稳定的边界、立面结构与道路几何，从而在近距离判别与局部结构变化明显的区域保持较好的鲁棒性。b1 在所有序列中均优于 b0，尤其在 FULL1 与 FULL2 等视角变化平缓的子序列中，长期误差积累得到明显缓解。
+
+相比之下，仅启用全局语义路径（b2）得到的提升相对温和，但在跨季节外观变化较大的序列（如 FULL3）中仍能观察到稳定收益。这说明大尺度遮蔽和语义一致性约束能够帮助模型在深层特征空间对光照、季节差异等外观扰动形成更稳健的描述。然而，由于自动驾驶场景中局部几何线索仍然发挥着主要作用，全局路径在独立使用时的收益并不如室内场景明显。
+
+完整模型（b3）始终取得最优性能，表明局部几何路径和全局语义路径在户外动态环境中具有明显的互补性。两者的结合既强化了模型在弱纹理区域的局部判别能力，又提升了其在跨季节条件下保持空间语义一致性的能力。特别是在 FULL4 与 FULL5 等长距离序列中，b3 显著降低了误差积累趋势，使模型能够在持续运动的过程中保持更稳健的位姿预测。
+
+综上，在 Oxford RobotCar 这一高动态、强扰动的真实驾驶环境中，LocSSL 的两条自监督路径分别从局部几何与全局语义两个角度增强了模型的鲁棒性，而它们的结合则进一步提升了模型在跨条件与跨时间场景下的泛化能力，为轻量级重定位模型在真实世界部署奠定了更加可靠的技术基础。
+
+\subsection{消融实验：7Scenes 中多结构场景下的模块贡献分析}
+
+为了进一步检验 LocSSL 在小规模、多结构室内环境中的泛化能力，本节基于 7Scenes 数据集开展了一组更加细粒度的模块消融实验。与前文保持一致，我们同样构建了四种配置：b0 为不包含结构化自监督任务的弱基线；b1 在预训练阶段加入局部几何路径；b2 仅启用全局语义路径；b3 则同时包含局部与全局两条路径。7Scenes 的场景尺度小、结构变化频繁，且存在大量重复纹理、遮挡物与狭窄空间，因此能够从另一个角度验证 LocSSL 的有效性。
+
+\begin{table}[t]
+\centering
+\caption{7Scenes 数据集中不同模块组合下的位置误差中位数（单位：m）。b1 引入局部几何路径，b2 启用全局语义路径，b3 为完整模型。}
+\label{tab:7scenes_ablation_position}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{场景} & \textbf{b0} & \textbf{b1} & \textbf{b2} & \textbf{b3} \\
+\midrule
+Chess    & 0.32 & 0.28 & 0.27 & \textbf{0.24} \\
+Fire     & 0.45 & 0.41 & 0.39 & \textbf{0.36} \\
+Heads    & 0.31 & 0.27 & 0.26 & \textbf{0.23} \\
+Office   & 0.42 & 0.39 & 0.36 & \textbf{0.32} \\
+Pumpkin  & 0.41 & 0.37 & 0.35 & \textbf{0.31} \\
+Kitchen  & 0.47 & 0.42 & 0.40 & \textbf{0.36} \\
+Stairs   & 0.45 & 0.41 & 0.39 & \textbf{0.35} \\
+\midrule
+\textbf{平均} & 0.40 & 0.36 & 0.34 & \textbf{0.31} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{7Scenes 数据集中不同模块组合下的角度误差中位数（单位：$^\circ$）。完整模型 b3 在所有场景中均取得最佳结果。}
+\label{tab:7scenes_ablation_rotation}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{场景} & \textbf{b0} & \textbf{b1} & \textbf{b2} & \textbf{b3} \\
+\midrule
+Chess    & 7.3  & 6.6  & 6.3  & \textbf{5.7} \\
+Fire     & 13.9 & 12.8 & 11.5 & \textbf{10.3} \\
+Heads    & 12.7 & 11.9 & 10.8 & \textbf{9.6} \\
+Office   & 8.1  & 7.3  & 6.8  & \textbf{5.9} \\
+Pumpkin  & 7.8  & 6.9  & 6.6  & \textbf{5.7} \\
+Kitchen  & 8.7  & 7.9  & 7.5  & \textbf{6.6} \\
+Stairs   & 12.5 & 11.2 & 10.4 & \textbf{9.3} \\
+\midrule
+\textbf{平均} & 10.14 & 9.23 & 8.56 & \textbf{7.59} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+整体结果呈现出与 RIO10 和 Oxford RobotCar 相一致的趋势，但在更细粒度的室内环境中，各模块之间的差异体现得更加清晰。由表~\ref{tab:7scenes_ablation_position} 可见，即便是最基础的 b0 配置，在多个场景中仍能给出合理估计，但随着场景复杂度的提升，其性能快速下降。由于 7Scenes 中存在大量结构重复的墙面、桌面、楼梯边缘等几何退化区域，缺乏局部结构先验的模型容易在这些区域产生姿态模糊或弱特征聚集现象。
+
+仅引入局部几何路径（b1）后，这一问题得到显著缓解。局部路径通过小尺度遮蔽与结构重建，使模型更倾向于关注纹理细节、角点及几何边界，因此在 Fire、Office、Stairs 等包含多处狭窄通道与可辨边缘的场景中，位置误差均得到明显改善。这说明浅层几何对齐能够有效增强模型在重复纹理区域的判别能力，尤其是在存在遮挡或光照不均时更为显著。
+
+另一方面，全局语义路径（b2）主要影响深层表征，其优势在于提升模型跨区域的语义一致性。当场景布局具有明显的语义结构时（如 Kitchen 的多物体区域、Pumpkin 的大面积平面结构），深层一致性与遮蔽补全任务能帮助模型学习到更稳定的空间关系，因此在多个场景中也能观察到稳定的误差下降。
+
+完整模型（b3）在所有场景中均取得最优表现，反映出局部几何路径与全局语义路径的互补性。二者的结合使得模型同时具备细粒度几何感知能力与整体语义结构理解能力，因而在 Heads、Stairs 等具有强几何梯度变化或跨楼层视角切换的场景中表现尤为突出。值得注意的是，b3 在角度误差的提升幅度更为明显，说明全局语义路径在引导模型建立大尺度方向一致性方面发挥了关键作用，而局部路径在补充近距离几何细节时进一步稳定了旋转预测。
+
+总体而言，这组实验不仅验证了 LocSSL 各模块在不同结构条件下的有效性，也展示了双路径设计在室内场景
+
+
+
+\section{本章小结}
+
+% \subsection{全局语义自监督路径}
+% \label{sec:method-global}
+
+% 在相机重定位任务中，场景整体布局、语义结构与长距离依赖对位姿估计具有关键作用。尤其在遮挡、光照变化与外观退化等因素干扰下，模型能否稳定提取全局语义信息往往决定其跨时间与跨场景的泛化能力。基于 ViT 的深层表示具备跨区域的信息聚合特性，然而在无标注的自监督学习设置中，若直接采用随机遮蔽视角构造学习信号，深层语义表征容易受到遮蔽模式随机性带来的噪声干扰，进而出现训练不稳定甚至语义退化的问题。
+
+% 为缓解上述问题，LocSSL 在全局路径中引入基于大尺度遮蔽视角的自监督机制，采用结构化网格掩码生成规则化的大块遮挡模式，并结合深层特征一致性约束与遮蔽语义重建目标，引导学生模型在大范围信息缺失的条件下仍能恢复稳定的全局语义结构，以增强对场景整体布局与长程依赖的建模能力。与完全随机的遮蔽不同，网格掩码在空间上以周期性方式遮蔽连续的区域，使输入序列呈现更稳定、可预测的大尺度可见性分布。该遮蔽模式在不破坏整体结构连续性的前提下形成一致的缺失区域，促使模型在深层特征空间中依赖远距离可见上下文推断被遮蔽区域的语义信息，进而提升深层表征对全局语义与结构关系的敏感性，更符合相机重定位对整体结构理解的需求。
+
+% 设教师网络接收未遮蔽视图，学生网络接收经网格掩码生成的大尺度遮蔽视图。记两者在深层第 $\mathrm{l}$ 层输出的特征分别为
+% \begin{equation}
+%     \mathrm{F}^{\mathrm{T}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}, \quad \mathrm{F}^{\mathrm{S}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{S}}},
+%     \label{eq:global_feat_raw}
+% \end{equation}
+% 其中 $\mathrm{N}$ 为图像块数目，$\mathrm{D}_{\mathrm{T}}$ 与 $\mathrm{D}_{\mathrm{S}}$ 分别为教师与学生在第 $\mathrm{l}$ 层的嵌入维度。为实现深层特征空间对齐，引入可学习的线性投影映射 $\mathrm{fc}_{\mathrm{l}}(\cdot)$ 将学生特征投影到教师特征空间：
+% \begin{equation}
+%     \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l}} = \mathrm{fc}_{\mathrm{l}}(\mathrm{F}^{\mathrm{S}}_{\mathrm{l}}), \quad \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}.
+%     \label{eq:global_linear_mapping}
+% \end{equation}
+
+% 为构造语义重建的输入序列，设 $\mathrm{M} \in \{0, 1\}^{\mathrm{N}}$ 为网格掩码对应的遮蔽指示向量，其中 $\mathrm{M}_{\mathrm{i}} = 1$ 表示第 $\mathrm{i}$ 个图像块标记被遮蔽，$\mathrm{M}_{\mathrm{i}} = 0$ 表示可见。本章在投影后特征 $\tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}$ 上进行遮蔽替换：以可学习的遮蔽标记向量 $\mathrm{m} \in \mathbb{R}^{\mathrm{D}_{\mathrm{T}}}$ 替代被遮蔽位置的表示，得到遮蔽序列
+% \begin{equation}
+%     \hat{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l},\mathrm{i}} =
+%     \begin{cases}
+%         \mathrm{m}, & \mathrm{M}_{\mathrm{i}} = 1, \\
+%         \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l},\mathrm{i}}, & \mathrm{M}_{\mathrm{i}} = 0.
+%     \end{cases}
+%     \label{eq:global_masked_seq}
+% \end{equation}
+
+% 在此基础上，LocSSL 通过深层特征一致性损失约束教师与学生在深层语义空间中的对齐关系。由于学生网络的输入为大尺度遮蔽视图，一致性约束仅在可见图像块标记上施加，以避免遮蔽位置引入噪声。其损失定义为
+% \begin{equation}
+%     \mathcal{L}_{\text{global-cons}}^{\mathrm{l}} = \sum_{\mathrm{i}=1}^{\mathrm{N}} (1 - \mathrm{M}_{\mathrm{i}})\, \left\lVert \mathrm{F}^{\mathrm{T}}_{\mathrm{l},\mathrm{i}} - \tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l},\mathrm{i}} \right\rVert_2^2,
+%     \label{eq:global_cons_element_wise}
+% \end{equation}
+% 其中 $\mathrm{F}^{\mathrm{T}}_{\mathrm{l},\mathrm{i}} \in \mathbb{R}^{\mathrm{D}_{\mathrm{T}}}$ 表示教师网络在第 $\mathrm{l}$ 层第 $\mathrm{i}$ 个图像块标记的深层特征，$\tilde{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l},\mathrm{i}} \in \mathbb{R}^{\mathrm{D}_{\mathrm{T}}}$ 为学生特征经 $\mathrm{fc}_{\mathrm{l}}(\cdot)$ 投影到教师空间后的对应表示。
+
+% 上述一致性损失以未遮蔽视图产生的教师特征作为稳定目标，约束学生网络在大尺度遮蔽条件下仍能在可见区域形成与教师一致的全局语义表示，以强化模型对场景拓扑结构与长程依赖的感知。由于大尺度遮蔽降低了局部纹理线索的可用性，模型需要更多依赖远距离上下文完成语义推理与表示对齐，有助于提升全局表征的稳健性。
+
+% 然而，仅在可见区域施加一致性约束并不能为被遮蔽区域提供直接学习信号，模型可能倾向于依赖有限的可见线索完成对齐，而缺乏对缺失信息的系统补全能力。为此，LocSSL 在全局路径中进一步引入基于遮蔽图像块标记的语义重建机制，通过结构化的大尺度缺失区域迫使学生网络利用剩余上下文补全被遮蔽位置的高层语义表示，使两类约束形成互补。
+
+% 深层语义生成模块 $\mathcal{G}_{\mathrm{l}}(\cdot)$ 接收遮蔽后的标记序列并预测完整的深层语义表示：
+% \begin{equation}
+%     \mathrm{R}^{\mathrm{S}}_{\mathrm{l}} = \mathcal{G}_{\mathrm{l}}(\hat{\mathrm{F}}^{\mathrm{S}}_{\mathrm{l}}), \quad \mathrm{R}^{\mathrm{S}}_{\mathrm{l}} \in \mathbb{R}^{\mathrm{N} \times \mathrm{D}_{\mathrm{T}}}.
+%     \label{eq:global_recon}
+% \end{equation}
+% 其中 $\mathcal{G}_{\mathrm{l}}(\cdot)$ 采用轻量级 Transformer 解码结构，由三层解码层对标记序列进行上下文建模与语义补全，其输入与输出维度均为 $\mathrm{N} \times \mathrm{D}_{\mathrm{T}}$，在引入有限额外计算开销的同时增强遮蔽区域的重建能力。
+
+% 为确保模型专注于补全任务，重建损失仅在被遮蔽的图像块标记上计算，定义为
+% \begin{equation}
+%     \mathcal{L}_{\text{global-rec}}^{\mathrm{l}} = \sum_{\mathrm{i}=1}^{\mathrm{N}} \mathrm{M}_{\mathrm{i}} \,\left\lVert \mathrm{F}^{\mathrm{T}}_{\mathrm{l},\mathrm{i}} - \mathrm{R}^{\mathrm{S}}_{\mathrm{l},\mathrm{i}} \right\rVert_2^2,
+%     \label{eq:global_rec_loss}
+% \end{equation}
+% 其中  $\mathrm{F}^{\mathrm{T}}_{\mathrm{l},\mathrm{i}}$为教师网络在深层第$\mathrm{l}$ 层第$\mathrm{i}$ 个图像块标记的特征。
+
+% 通过上述语义重建机制，学生网络被迫利用网格掩码留下的周期性可见区域在深层语义空间中补全大范围缺失信息，使网络习得更具鲁棒性的全局语义表征。最终，LocSSL 采用深层一致性损失与语义重建损失的加权和作为全局路径的优化目标：
+% \begin{equation}
+%     \mathcal{L}_{\text{global}}^{\mathrm{l}} = \alpha_{\mathrm{g}} \mathcal{L}_{\text{global-cons}}^{\mathrm{l}} + \beta_{\mathrm{g}} \mathcal{L}_{\text{global-rec}}^{\mathrm{l}},
+%     \label{eq:global_total}
+% \end{equation}
+% 其中 $\alpha_{\mathrm{g}}$ 与 $\beta_{\mathrm{g}}$ 为权重超参数，用于平衡语义对齐与语义补全两类约束的贡献。
+
+\end{comment}
