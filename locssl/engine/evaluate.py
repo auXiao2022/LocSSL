@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -101,8 +100,16 @@ def main() -> None:
     all_t: list[float] = []
     all_r: list[float] = []
     for scene in cfg["scenes"]:
-        ds = factory(cfg["data_root"], scene, split="test", transform=eval_tf, return_pose_matrix=True)
-        loader = DataLoader(ds, batch_size=cfg.get("batch_size", 64), shuffle=False, num_workers=args.workers, pin_memory=True)
+        ds = factory(
+            cfg["data_root"], scene, split="test", transform=eval_tf, return_pose_matrix=True
+        )
+        loader = DataLoader(
+            ds,
+            batch_size=cfg.get("batch_size", 64),
+            shuffle=False,
+            num_workers=args.workers,
+            pin_memory=True,
+        )
         scene_t: list[float] = []
         scene_r: list[float] = []
         with torch.no_grad():
@@ -112,7 +119,9 @@ def main() -> None:
                 q_gt = batch["quaternion"].to(device, non_blocking=True)
                 feat = encoder(image)["deep"].mean(dim=1)
                 pred = head(feat)
-                t_err, r_err = median_pose_errors(pred["translation"], t_gt, pred["quaternion"], q_gt, reduce=False)
+                t_err, r_err = median_pose_errors(
+                    pred["translation"], t_gt, pred["quaternion"], q_gt, reduce=False
+                )
                 scene_t.extend(t_err.tolist())
                 scene_r.extend(r_err.tolist())
         med_t = float(np.median(scene_t))

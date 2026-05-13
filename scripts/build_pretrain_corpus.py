@@ -20,7 +20,6 @@ import argparse
 import os
 from pathlib import Path
 
-
 _IMG_EXT = {".png", ".jpg", ".jpeg"}
 
 
@@ -74,7 +73,9 @@ def _stage_dataset(dataset_root: Path, link_mode: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the LocSSL pretraining corpus.")
-    parser.add_argument("--datasets-root", required=True, help="Parent of 7scenes/, rio10/, robotcar/.")
+    parser.add_argument(
+        "--datasets-root", required=True, help="Parent of 7scenes/, rio10/, robotcar/."
+    )
     parser.add_argument(
         "--datasets",
         nargs="+",

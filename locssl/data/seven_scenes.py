@@ -11,8 +11,8 @@ returns a ``CanonicalPoseDataset`` instance.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .canonical import CanonicalPoseDataset
 

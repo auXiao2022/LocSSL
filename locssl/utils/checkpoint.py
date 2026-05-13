@@ -8,7 +8,9 @@ from typing import Any
 import torch
 
 
-def save_checkpoint(state: dict[str, Any], output_dir: str | Path, name: str = "checkpoint.pth") -> Path:
+def save_checkpoint(
+    state: dict[str, Any], output_dir: str | Path, name: str = "checkpoint.pth"
+) -> Path:
     """Save a checkpoint dict atomically.
 
     A ``*.tmp`` file is written first then renamed to avoid partially

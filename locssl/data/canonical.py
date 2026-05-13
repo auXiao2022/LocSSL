@@ -16,9 +16,9 @@ RobotCar, 7-Scenes) reuse via thin wrappers in :mod:`locssl.data`.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 import torch
@@ -64,8 +64,8 @@ def _matrix_to_quaternion(R: np.ndarray) -> np.ndarray:
 class CanonicalSample:
     image_path: Path
     translation: np.ndarray  # (3,)
-    quaternion: np.ndarray   # (4,) wxyz
-    pose: np.ndarray         # (4, 4)
+    quaternion: np.ndarray  # (4,) wxyz
+    pose: np.ndarray  # (4, 4)
     stem: str
 
 

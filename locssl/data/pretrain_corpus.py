@@ -8,12 +8,11 @@ two augmented views per image for the teacher / student.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from PIL import Image
 from torch.utils.data import Dataset
-
 
 _IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp"}
 
@@ -44,9 +43,7 @@ class PretrainCorpus(Dataset):
     def __init__(self, rgb_roots: Iterable[str | Path], transform):
         self.image_paths = _list_images(Path(p) for p in rgb_roots)
         if not self.image_paths:
-            raise FileNotFoundError(
-                f"no images found under any of: {[str(p) for p in rgb_roots]}"
-            )
+            raise FileNotFoundError(f"no images found under any of: {[str(p) for p in rgb_roots]}")
         self.transform = transform
 
     def __len__(self) -> int:

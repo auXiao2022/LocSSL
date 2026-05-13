@@ -186,15 +186,21 @@ def _load_split(path: Path) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare 7-Scenes for LocSSL.")
-    parser.add_argument("--raw-root", required=True, help="Directory containing the seven scene folders.")
-    parser.add_argument("--output-root", required=True, help="Destination directory for the canonical layout.")
+    parser.add_argument(
+        "--raw-root", required=True, help="Directory containing the seven scene folders."
+    )
+    parser.add_argument(
+        "--output-root", required=True, help="Destination directory for the canonical layout."
+    )
     parser.add_argument(
         "--link-mode",
         choices=("symlink", "hardlink", "copy"),
         default="symlink",
         help="How to materialize images in the canonical rgb/ folder.",
     )
-    parser.add_argument("--scenes", nargs="*", default=list(SCENES), help="Subset of scenes to process.")
+    parser.add_argument(
+        "--scenes", nargs="*", default=list(SCENES), help="Subset of scenes to process."
+    )
     args = parser.parse_args()
 
     raw_root = Path(args.raw_root).resolve()

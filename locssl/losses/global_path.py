@@ -28,14 +28,15 @@ from __future__ import annotations
 
 import torch
 
-
 _EPS = 1e-6
 
 
 def _squared_error_per_token(target: torch.Tensor, pred: torch.Tensor) -> torch.Tensor:
     """Return per-token L2 squared error of shape ``(B, P)``."""
     if target.shape != pred.shape:
-        raise ValueError(f"shape mismatch: target {tuple(target.shape)} vs pred {tuple(pred.shape)}")
+        raise ValueError(
+            f"shape mismatch: target {tuple(target.shape)} vs pred {tuple(pred.shape)}"
+        )
     return (target - pred).pow(2).sum(dim=-1)
 
 

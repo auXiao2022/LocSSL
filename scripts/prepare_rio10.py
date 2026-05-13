@@ -196,8 +196,12 @@ def _process_scene(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare RIO10 for LocSSL.")
-    parser.add_argument("--raw-root", required=True, help="Directory containing seqNN/ folders + intrinsics.txt.")
-    parser.add_argument("--output-root", required=True, help="Destination directory for the canonical layout.")
+    parser.add_argument(
+        "--raw-root", required=True, help="Directory containing seqNN/ folders + intrinsics.txt."
+    )
+    parser.add_argument(
+        "--output-root", required=True, help="Destination directory for the canonical layout."
+    )
     parser.add_argument(
         "--intrinsics-txt",
         default=None,
@@ -222,12 +226,12 @@ def main() -> None:
         print(f"[warning] {e}\n         falling back to scene-level intrinsics.json absent.")
         all_intrinsics = {}
 
-    scene_dirs = sorted(d for d in raw_root.iterdir() if d.is_dir() and re.match(r"seq\d+$", d.name))
+    scene_dirs = sorted(
+        d for d in raw_root.iterdir() if d.is_dir() and re.match(r"seq\d+$", d.name)
+    )
     if args.scenes:
         wanted = set(args.scenes)
-        scene_dirs = [
-            d for d in scene_dirs if f"scene{int(d.name[3:]):02d}" in wanted
-        ]
+        scene_dirs = [d for d in scene_dirs if f"scene{int(d.name[3:]):02d}" in wanted]
     if not scene_dirs:
         raise FileNotFoundError(f"no seqNN/ folders under {raw_root}")
 

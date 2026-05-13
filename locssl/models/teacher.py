@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Iterable
+from collections.abc import Iterable
 
 import torch
 import torch.nn as nn
@@ -90,4 +90,4 @@ def _zip_strict(a: Iterable, b: Iterable):
     b = list(b)
     if len(a) != len(b):
         raise RuntimeError(f"Mismatched parameter/buffer counts: {len(a)} vs {len(b)}")
-    return zip(a, b)
+    return zip(a, b, strict=True)

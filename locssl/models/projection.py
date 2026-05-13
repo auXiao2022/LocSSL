@@ -24,7 +24,7 @@ def _mlp(in_dim: int, hidden_dim: int, out_dim: int, n_layers: int = 2) -> nn.Se
         raise ValueError(f"n_layers must be >= 1, got {n_layers}")
     layers: list[nn.Module] = []
     last = in_dim
-    for i in range(n_layers - 1):
+    for _ in range(n_layers - 1):
         layers.append(nn.Linear(last, hidden_dim))
         layers.append(nn.GELU())
         last = hidden_dim

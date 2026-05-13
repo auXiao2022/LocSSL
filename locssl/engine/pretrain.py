@@ -75,7 +75,7 @@ class PretrainConfig:
     rgb_roots: list[str] | None = None  # filled from config
 
     @classmethod
-    def from_yaml(cls, payload: dict) -> "PretrainConfig":
+    def from_yaml(cls, payload: dict) -> PretrainConfig:
         return cls(**payload)
 
 
@@ -204,10 +204,20 @@ def main() -> None:
     logger.info(f"steps/epoch={steps_per_epoch} total_steps={total_steps} warmup={warmup_steps}")
 
     student = _StudentBundle(cfg).to(device)
-    teacher = EMATeacher(student.encoder, base_momentum=cfg.base_ema, final_momentum=cfg.final_ema).to(device)
+    teacher = EMATeacher(
+        student.encoder, base_momentum=cfg.base_ema, final_momentum=cfg.final_ema
+    ).to(device)
 
-    optimizer = torch.optim.AdamW(student.parameters(), lr=cfg.base_lr, weight_decay=cfg.weight_decay)
-    scheduler = CosineWarmupLR(optimizer, base_lr=cfg.base_lr, warmup_steps=warmup_steps, total_steps=total_steps, min_lr=cfg.min_lr)
+    optimizer = torch.optim.AdamW(
+        student.parameters(), lr=cfg.base_lr, weight_decay=cfg.weight_decay
+    )
+    scheduler = CosineWarmupLR(
+        optimizer,
+        base_lr=cfg.base_lr,
+        warmup_steps=warmup_steps,
+        total_steps=total_steps,
+        min_lr=cfg.min_lr,
+    )
 
     grid_h, grid_w = _grid_size(cfg.image_size, patch_size=16)
     metrics = utils.MetricTracker(window=50)
@@ -219,8 +229,12 @@ def main() -> None:
             student_view = batch["student"].to(device, non_blocking=True)
             teacher_view = batch["teacher"].to(device, non_blocking=True)
             b = student_view.shape[0]
-            mask_g = build_global_mask(b, grid_h, grid_w, mask_ratio=cfg.global_mask_ratio, device=device)
-            mask_l = build_local_mask(b, grid_h, grid_w, mask_ratio=cfg.local_mask_ratio, device=device)
+            mask_g = build_global_mask(
+                b, grid_h, grid_w, mask_ratio=cfg.global_mask_ratio, device=device
+            )
+            mask_l = build_local_mask(
+                b, grid_h, grid_w, mask_ratio=cfg.local_mask_ratio, device=device
+            )
 
             scheduler.step(step)
             losses = compute_total_loss(
@@ -243,7 +257,9 @@ def main() -> None:
                 **{k: v for k, v in losses.items()},
             )
             if step % 50 == 0:
-                logger.info(f"epoch={epoch} step={step}/{total_steps} {metrics.format(['loss','loss_g_con','loss_g_rec','loss_loc_feat','loss_loc_rel','loss_koleo','lr','ema'])}")
+                logger.info(
+                    f"epoch={epoch} step={step}/{total_steps} {metrics.format(['loss', 'loss_g_con', 'loss_g_rec', 'loss_loc_feat', 'loss_loc_rel', 'loss_koleo', 'lr', 'ema'])}"
+                )
             step += 1
 
         # End-of-epoch checkpointing.

@@ -17,7 +17,7 @@ def test_cosine_momentum_endpoints_and_monotonicity():
     assert math.isclose(values[0], base, abs_tol=1e-9)
     assert math.isclose(values[-1], final, abs_tol=1e-3)
     # Cosine schedule from base to final is monotonically increasing.
-    for a, b in zip(values, values[1:]):
+    for a, b in zip(values, values[1:], strict=True):
         assert b + 1e-9 >= a, "cosine momentum schedule must be non-decreasing"
 
 
@@ -29,7 +29,7 @@ def test_ema_update_initially_matches_student():
         for p in student.parameters():
             p.add_(torch.randn_like(p))
     teacher.update(student, step=0, total_steps=100)
-    for p_t, p_s in zip(teacher.teacher.parameters(), student.parameters()):
+    for p_t, p_s in zip(teacher.teacher.parameters(), student.parameters(), strict=True):
         assert torch.allclose(p_t, p_s)
 
 
@@ -43,6 +43,8 @@ def test_ema_update_with_momentum_blends():
         for p in student.parameters():
             p.add_(1.0)
     teacher.update(student, step=0, total_steps=2)  # momentum returns base = 0.5
-    for p_t, p_s, p_t0 in zip(teacher.teacher.parameters(), student.parameters(), t_before):
+    for p_t, p_s, p_t0 in zip(
+        teacher.teacher.parameters(), student.parameters(), t_before, strict=True
+    ):
         expected = 0.5 * p_t0 + 0.5 * p_s
         assert torch.allclose(p_t, expected)

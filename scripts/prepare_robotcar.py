@@ -57,7 +57,6 @@ from pathlib import Path
 
 import numpy as np
 
-
 # Defaults for the centre stereo camera after the official SDK undistortion.
 # The actual numbers depend on the camera model file; we expose them as CLI
 # arguments so users can override on a per-run basis.
@@ -234,9 +233,7 @@ def main() -> None:
         print(f"[RobotCar] preparing {traversal} ...", flush=True)
         info = _process_traversal(t_dir, out_t, args.link_mode, args.test_stride, intrinsics)
         summaries.append(info)
-        print(
-            f"           train={info['n_train']} test={info['n_test']} total={info['n_frames']}"
-        )
+        print(f"           train={info['n_train']} test={info['n_test']} total={info['n_frames']}")
 
     with open(out_root / "summary.json", "w") as f:
         json.dump(summaries, f, indent=2)

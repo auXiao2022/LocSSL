@@ -138,10 +138,12 @@ class ViTStudent(nn.Module):
         shallow_patches = shallow_tokens[:, n_prefix:]
 
         return {
-            "deep": deep_patches,        # (B, P, D_l)
+            "deep": deep_patches,  # (B, P, D_l)
             "shallow": shallow_patches,  # (B, P, D_s)
-            "cls": cls,                  # (B, D_l)
+            "cls": cls,  # (B, D_l)
         }
 
-    def forward(self, image: torch.Tensor, mask: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
+    def forward(
+        self, image: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> dict[str, torch.Tensor]:
         return self.forward_tokens(image, mask)

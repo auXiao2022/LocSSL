@@ -8,8 +8,8 @@ manuscript is documented in ``docs/REPRODUCE.md`` and configured via
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .canonical import CanonicalPoseDataset
 

@@ -80,5 +80,10 @@ def test_finetune_forward_backward_step():
     # Backprop a synthetic pose loss.
     from locssl.losses import pose_loss
 
-    losses = pose_loss(out["translation"], torch.zeros(2, 3), out["quaternion"], torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 2))
+    losses = pose_loss(
+        out["translation"],
+        torch.zeros(2, 3),
+        out["quaternion"],
+        torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 2),
+    )
     losses["loss_pose"].backward()

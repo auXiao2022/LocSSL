@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import torch
 
-
 _EPS = 1e-6
 
 

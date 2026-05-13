@@ -52,7 +52,7 @@ class FinetuneConfig:
     label_seed: int = 0
 
     @classmethod
-    def from_yaml(cls, payload: dict) -> "FinetuneConfig":
+    def from_yaml(cls, payload: dict) -> FinetuneConfig:
         return cls(**payload)
 
 
@@ -115,13 +115,17 @@ def _load_pretrained_encoder(model: _PoseModel, ckpt_path: str | Path, logger) -
     if missing:
         logger.info(f"encoder missing keys: {missing[:5]}{'...' if len(missing) > 5 else ''}")
     if unexpected:
-        logger.info(f"encoder unexpected keys: {unexpected[:5]}{'...' if len(unexpected) > 5 else ''}")
+        logger.info(
+            f"encoder unexpected keys: {unexpected[:5]}{'...' if len(unexpected) > 5 else ''}"
+        )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser("LocSSL fine-tuning")
     add_common_args(parser)
-    parser.add_argument("--pretrained", required=True, help="Path to pretrained encoder checkpoint.")
+    parser.add_argument(
+        "--pretrained", required=True, help="Path to pretrained encoder checkpoint."
+    )
     args = parser.parse_args()
 
     cfg = FinetuneConfig.from_yaml(load_yaml_config(args.config))
@@ -157,7 +161,13 @@ def main() -> None:
     steps_per_epoch = len(train_loader)
     total_steps = steps_per_epoch * cfg.epochs
     warmup_steps = steps_per_epoch * cfg.warmup_epochs
-    scheduler = CosineWarmupLR(optimizer, base_lr=cfg.base_lr, warmup_steps=warmup_steps, total_steps=total_steps, min_lr=cfg.min_lr)
+    scheduler = CosineWarmupLR(
+        optimizer,
+        base_lr=cfg.base_lr,
+        warmup_steps=warmup_steps,
+        total_steps=total_steps,
+        min_lr=cfg.min_lr,
+    )
 
     metrics = utils.MetricTracker(window=50)
     best_t_err = float("inf")
@@ -171,13 +181,21 @@ def main() -> None:
 
             scheduler.step(step)
             pred = model(image)
-            losses = pose_loss(pred["translation"], t_gt, pred["quaternion"], q_gt, rotation_weight=cfg.rotation_weight)
+            losses = pose_loss(
+                pred["translation"],
+                t_gt,
+                pred["quaternion"],
+                q_gt,
+                rotation_weight=cfg.rotation_weight,
+            )
             optimizer.zero_grad(set_to_none=True)
             losses["loss_pose"].backward()
             optimizer.step()
             metrics.update(lr=scheduler.last_lr, **losses)
             if step % 50 == 0:
-                logger.info(f"epoch={epoch} step={step}/{total_steps} {metrics.format(['loss_pose','loss_t','loss_q','lr'])}")
+                logger.info(
+                    f"epoch={epoch} step={step}/{total_steps} {metrics.format(['loss_pose', 'loss_t', 'loss_q', 'lr'])}"
+                )
             step += 1
 
         # Periodic evaluation (every 10 epochs and at the end).
@@ -224,7 +242,9 @@ def _evaluate(model, loader, device) -> tuple[float, float]:
             t_gt = batch["translation"].to(device, non_blocking=True)
             q_gt = batch["quaternion"].to(device, non_blocking=True)
             pred = model(image)
-            t_err, r_err = median_pose_errors(pred["translation"], t_gt, pred["quaternion"], q_gt, reduce=False)
+            t_err, r_err = median_pose_errors(
+                pred["translation"], t_gt, pred["quaternion"], q_gt, reduce=False
+            )
             t_errs.extend(t_err.tolist())
             r_errs.extend(r_err.tolist())
     import numpy as np

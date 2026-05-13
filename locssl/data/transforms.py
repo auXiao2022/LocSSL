@@ -14,7 +14,6 @@ from dataclasses import dataclass
 import torch
 from torchvision import transforms as T
 
-
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -48,7 +47,9 @@ def pretrain_two_view_transform(cfg: TransformConfig | None = None):
     teacher_aug = T.Compose(
         [
             base,
-            T.ColorJitter(cfg.color_jitter * 0.5, cfg.color_jitter * 0.5, cfg.color_jitter * 0.5, 0.0),
+            T.ColorJitter(
+                cfg.color_jitter * 0.5, cfg.color_jitter * 0.5, cfg.color_jitter * 0.5, 0.0
+            ),
             _normalize(),
         ]
     )

@@ -6,8 +6,8 @@ import logging
 import sys
 import time
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 import torch
 
@@ -77,7 +77,9 @@ class MetricTracker:
 
     def __init__(self, window: int = 20):
         self.window = window
-        self.meters: dict[str, SmoothedValue] = defaultdict(lambda: SmoothedValue(window=self.window))
+        self.meters: dict[str, SmoothedValue] = defaultdict(
+            lambda: SmoothedValue(window=self.window)
+        )
         self._t0 = time.time()
 
     def update(self, **kwargs) -> None:

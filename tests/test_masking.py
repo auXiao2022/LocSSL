@@ -35,7 +35,7 @@ def test_global_mask_block_structure():
     mask = build_global_mask(batch_size=1, grid_h=16, grid_w=16, mask_ratio=0.75)
     grid = mask.view(16, 16)
     # Count of vertical runs of length >= 2 in the masked grid.
-    runs = ((grid[:-1] & grid[1:]).sum().item())
+    runs = (grid[:-1] & grid[1:]).sum().item()
     # For purely scattered noise, the expected number of vertical "True->True"
     # transitions is roughly 0.75^2 * 240 ≈ 135. A block-wise mask should
     # produce noticeably more vertical adjacencies than that.

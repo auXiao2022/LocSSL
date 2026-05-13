@@ -83,7 +83,9 @@ def test_local_relation_loss_zero_when_aligned():
 def test_local_path_loss_combines():
     teacher = torch.randn(2, 6, 16).detach()
     student = teacher + 0.05 * torch.randn_like(teacher)
-    out = local_path_loss(teacher, student, torch.zeros(2, 6, dtype=torch.bool), alpha=1.0, beta=2.0)
+    out = local_path_loss(
+        teacher, student, torch.zeros(2, 6, dtype=torch.bool), alpha=1.0, beta=2.0
+    )
     assert torch.allclose(out["loss_local"], 1.0 * out["loss_loc_feat"] + 2.0 * out["loss_loc_rel"])
 
 

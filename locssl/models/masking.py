@@ -76,14 +76,14 @@ def build_global_mask(
                 break
             # Sample block area then aspect.
             area = float(
-                torch.empty(1, device=device).uniform_(
-                    float(min_block), float(max_block + 1), generator=generator
-                ).item()
+                torch.empty(1, device=device)
+                .uniform_(float(min_block), float(max_block + 1), generator=generator)
+                .item()
             )
             aspect = float(
-                torch.empty(1, device=device).uniform_(
-                    float(aspect_min), float(aspect_max), generator=generator
-                ).item()
+                torch.empty(1, device=device)
+                .uniform_(float(aspect_min), float(aspect_max), generator=generator)
+                .item()
             )
             bh = max(1, int(round((area * aspect) ** 0.5)))
             bw = max(1, int(round((area / aspect) ** 0.5)))
