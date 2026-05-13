@@ -3,10 +3,20 @@
 ## Release status
 
 The initial LocSSL code release (v1.0.0) **does not bundle pretrained or
-fine-tuned LocSSL checkpoints.** The full training pipeline can be run
-end-to-end on a single 24 GB GPU in roughly one day. Official LocSSL
-checkpoints — both the pretrained ViT-S/16 encoder and the per-benchmark
-fine-tuned models — are not included in this release.
+fine-tuned LocSSL checkpoints in the repository** (files exceed GitHub size limits).
+The full training pipeline can be run end-to-end on a single 24 GB GPU in roughly
+one day. See below for available checkpoint paths.
+
+### Available checkpoints (local paths)
+
+| Checkpoint | Description | Path |
+|------------|-------------|------|
+| `locssl_vits16_pretrain` | ViT-S/16 pretraining checkpoint | `checkpoints/init/locssl_vits16_pretrain` |
+| `locssl_vits16_finetune.pth` | ViT-S/16 fine-tuned checkpoint | `checkpoints/init/locssl_vits16_finetune.pth` |
+
+These checkpoints are excluded from Git via `.gitignore` due to file size.
+Contact the authors for checkpoint access or run the training pipeline to
+generate your own.
 
 | Artifact                           | Description                                    | Status    |
 |------------------------------------|------------------------------------------------|-----------|
