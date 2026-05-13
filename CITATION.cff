@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: >-
+  If you use LocSSL in your research, please cite the journal article and
+  this software release.
+title: "LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization"
+abstract: >-
+  LocSSL is a label-efficient self-supervised pretraining framework that
+  learns relocalization-oriented scene representations from unlabeled images.
+  It bridges global semantic structure and local geometric relations through a
+  dual-path teacher--student design, then adapts the learned representation to
+  downstream 6-DoF pose regression with limited pose labels.
+authors:
+  - family-names: Xiao
+    given-names: Zhendong
+    affiliation: South China University of Technology
+  - family-names: Yin
+    given-names: Jun
+    affiliation: South China University of Technology
+  - family-names: Wen
+    given-names: Ziling
+    affiliation: South China University of Technology
+  - family-names: Wei
+    given-names: Wu
+    affiliation: South China University of Technology
+keywords:
+  - camera relocalization
+  - self-supervised pretraining
+  - label efficiency
+  - geometric consistency
+  - pose estimation
+  - visual representation
+license: MIT
+type: software
+repository-code: "https://github.com/auXiao2022/LocSSL"
+url: "https://github.com/auXiao2022/LocSSL"
+version: 1.0.0
+date-released: "2026-05-13"
+preferred-citation:
+  type: article
+  title: "LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization"
+  authors:
+    - family-names: Xiao
+      given-names: Zhendong
+    - family-names: Yin
+      given-names: Jun
+    - family-names: Wen
+      given-names: Ziling
+    - family-names: Wei
+      given-names: Wu
+  journal: "The Visual Computer"
+  year: 2026

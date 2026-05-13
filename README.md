@@ -1,173 +1,218 @@
-# LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization
+# LocSSL
 
-Official implementation associated with the manuscript
-*"LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization"*,
-submitted to **The Visual Computer**.
+**Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization**
 
-If you use this code or find it helpful for your research, please cite the corresponding manuscript.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![PyTorch 2.7](https://img.shields.io/badge/PyTorch-2.7-ee4c2c.svg)](https://pytorch.org/)
+[![Paper: The Visual Computer](https://img.shields.io/badge/Paper-The%20Visual%20Computer-2c5cba.svg)](#citation)
+<!-- DOI badge will be added at v1.0.0 release. -->
 
-**Authors**
-
-- Zhendong Xiao¹
-- Jun Yin¹
-- Ziling Wen¹
-- Wu Wei¹\*
-
-¹ South China University of Technology &nbsp;&nbsp;·&nbsp;&nbsp; \* Corresponding author
+LocSSL is a label-efficient self-supervised pretraining framework for 6-DoF
+camera relocalization. From unlabeled scene images, LocSSL learns a
+relocalization-oriented representation by jointly modeling **global semantic
+structure** and **local geometric relations** through a dual-path
+teacher–student design, then adapts the pretrained encoder to downstream pose
+regression with only a small fraction of pose labels.
 
 <p align="center">
-  <img src="fig1.png" alt="LocSSL teaser" width="90%">
+  <img src="docs/assets/fig1.png" alt="LocSSL teaser" width="85%">
 </p>
 
-## Overview
+## Key features
 
-Camera relocalization estimates the 6-DoF pose of a query image in a known scene and is a core task for AR/VR, robotics and autonomous navigation. Existing methods rely heavily on dense pose annotations, while generic self-supervised learning fails to preserve geometric cues critical for localization.
-
-**LocSSL** is a dual-path self-supervised pretraining framework that unifies global semantic structure and local geometric relations into a single backbone tailored for camera relocalization:
-
-- **Global path** — captures scene layout via structured masking and teacher-guided alignment.
-- **Local path** — preserves fine-grained geometry through shallow feature alignment and relation-matrix alignment.
-
-Trained without pose labels, LocSSL features serve as a label-efficient encoder for downstream relocalization pipelines. Under limited labels, LocSSL reduces average translation error to **0.76 m on RIO10** and **0.18 m on 7-Scenes**, outperforming state-of-the-art baselines.
+- **Dual-path SSL pretraining.** A *global semantic path* (visible-token
+  alignment + masked-token reconstruction in the teacher feature space) and a
+  *local geometric path* (shallow feature alignment + relation-matrix
+  consistency) are optimized jointly.
+- **EMA teacher.** Stable targets via cosine-scheduled exponential moving
+  average from student to teacher.
+- **KoLeo regularization.** Encourages a dispersed, non-collapsing embedding
+  space.
+- **Label-efficient pose head.** A two-layer MLP pose head (translation +
+  quaternion) is fine-tuned end-to-end with limited pose supervision.
+- **Reference results on three benchmarks.** RIO10, Oxford RobotCar, and
+  7-Scenes.
 
 <p align="center">
-  <img src="pipe.png" alt="LocSSL pipeline" width="90%">
+  <img src="docs/assets/pipe.png" alt="LocSSL pipeline" width="92%">
   <br>
-  <em>Overview of the LocSSL pipeline: dual-path self-supervised pretraining (global + local) followed by downstream relocalization.</em>
+  <em>Dual-path self-supervised pretraining (global + local) followed by
+  limited-label pose regression fine-tuning.</em>
 </p>
 
-## News
+## Repository layout
 
-- TODO: Code release for The Visual Computer submission.
-- TODO: Pretrained LocSSL encoder weights on Hugging Face Hub.
-- TODO: Zenodo DOI for code + pretrained weights snapshot.
+```
+locssl/                 # installable Python package
+├── models/             # ViT-S/16 student, EMA teacher, masking, projections, pose head
+├── losses/             # global-path, local-path, KoLeo losses
+├── data/               # RIO10, Oxford RobotCar, 7-Scenes datasets and transforms
+├── engine/             # pretrain / finetune / evaluate entry points
+└── utils/              # logging, checkpoints, distributed helpers, seeds
+configs/
+├── pretrain/           # SSL pretraining configs
+└── finetune/           # per-dataset fine-tuning configs
+scripts/                # dataset preparation + training launchers
+docs/                   # INSTALL, DATA, REPRODUCE, MODEL_ZOO, ALGORITHM, assets/
+tests/                  # unit tests for masking / EMA / losses / pose head
+paper/                  # manuscript source (LaTeX) for transparency
+```
 
 ## Installation
 
-LocSSL is developed and tested on the **NVIDIA RTX 5090 (Blackwell, sm_120)**. The following toolchain is recommended:
-
-- **GPU**: NVIDIA RTX 5090 (or any sm_120 Blackwell card)
-- **CUDA**: 12.8
-- **PyTorch**: ≥ 2.7 (cu128 wheels)
-- **Python**: ≥ 3.10
-
-Example environment (exact versions will be pinned at camera-ready release):
+LocSSL is developed and tested on **NVIDIA RTX 5090 (Blackwell, sm_120)** with
+**CUDA 12.8** and **PyTorch 2.7**. See [`docs/INSTALL.md`](docs/INSTALL.md) for
+alternative GPUs.
 
 ```bash
-# TODO: finalize environment for RTX 5090 / CUDA 12.8
-conda create -n locssl python=3.10 -y
+git clone https://github.com/auXiao2022/LocSSL.git
+cd LocSSL
+
+# Recommended: conda environment from the pinned spec.
+conda env create -f environment.yml
 conda activate locssl
 
-# TODO: pin torch / torchvision versions
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-
-pip install -r requirements.txt
-
-# Manually fetch the two upstream submodules
-mkdir -p submodules
-git clone https://github.com/nerfstudio-project/gsplat.git submodules/gsplat
-git clone https://github.com/facebookresearch/Mask2Former.git submodules/Mask2Former
-
-# Build CUDA extensions
-pip install ./simple-knn
-pip install submodules/gsplat  # TODO: verify gsplat build for sm_120
+# Install the package in editable mode.
+pip install -e ".[dev]"
 ```
 
-> Note: the exact package versions that reproduce the manuscript results will be frozen and published together with the camera-ready code release.
+## Data preparation
 
-## Data Preparation
+LocSSL is evaluated on three public benchmarks:
 
-LocSSL is evaluated on two public camera relocalization benchmarks:
+| Dataset           | Domain         | Preparation script                |
+|-------------------|----------------|------------------------------------|
+| 7-Scenes          | Indoor         | `scripts/prepare_7scenes.py`       |
+| RIO10             | Indoor (cross-time) | `scripts/prepare_rio10.py`    |
+| Oxford RobotCar   | Outdoor (cross-condition) | `scripts/prepare_robotcar.py` |
 
-- [Microsoft 7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/)
-- [RIO10](https://waldjohannau.github.io/RIO10/)
+Each script writes a canonical layout under `datasets/<name>/` and is
+documented in [`docs/DATA.md`](docs/DATA.md). Per-dataset README files
+(license terms, download URLs, citation) live under
+`datasets/<name>/README.md` after preparation.
 
-Expected folder layout:
+## Quick start
 
-```
-datasets/
-├── 7scenes/
-│   ├── chess/
-│   ├── fire/
-│   ├── heads/
-│   ├── office/
-│   ├── pumpkin/
-│   ├── redkitchen/
-│   └── stairs/
-└── rio10/
-    ├── scene01/
-    ├── scene02/
-    └── ...
-```
-
-Detailed preprocessing scripts (image lists, train/val/test splits, intrinsics conversion) will be released together with the camera-ready code.
-
-## Running LocSSL
-
-### 1. Self-Supervised Pretraining
-
-LocSSL pretrains a unified encoder via two complementary objectives:
-the **global path** with structured masking and teacher-guided alignment, and
-the **local path** with shallow feature and relation-matrix alignment.
+### 1. Self-supervised pretraining
 
 ```bash
-# TODO: command for dual-path pretraining
-python pretrain.py \
-  --config configs/locssl_pretrain.yaml \
-  --data datasets/<pretrain_corpus> \
-  --output checkpoints/locssl_pretrain
+python -m locssl.engine.pretrain \
+  --config configs/pretrain/locssl_vits16.yaml \
+  --data-root datasets/ \
+  --output runs/pretrain_vits16
 ```
 
-Outputs:
+This produces `runs/pretrain_vits16/checkpoint_best.pth` containing the
+pretrained ViT-S/16 encoder + projection heads.
 
-- `checkpoints/locssl_pretrain/encoder.pth` — backbone weights consumable by the downstream relocalization pipeline.
-
-### 2. Downstream Relocalization
-
-LocSSL features are plugged into a Feature Gaussian relocalization pipeline (this repository) as a drop-in dense-feature encoder.
+### 2. Fine-tuning the pose head
 
 ```bash
-# TODO: train the downstream Feature Gaussian scene with LocSSL features
-bash scripts/train_7scenes_locssl.sh
+# RIO10
+python -m locssl.engine.finetune \
+  --config configs/finetune/rio10.yaml \
+  --pretrained runs/pretrain_vits16/checkpoint_best.pth \
+  --output runs/finetune_rio10
 
-# TODO: train on RIO10
-bash scripts/train_rio10_locssl.sh
+# 7-Scenes
+python -m locssl.engine.finetune \
+  --config configs/finetune/7scenes.yaml \
+  --pretrained runs/pretrain_vits16/checkpoint_best.pth \
+  --output runs/finetune_7scenes
+
+# Oxford RobotCar
+python -m locssl.engine.finetune \
+  --config configs/finetune/robotcar.yaml \
+  --pretrained runs/pretrain_vits16/checkpoint_best.pth \
+  --output runs/finetune_robotcar
 ```
 
-### Evaluation
+### 3. Evaluation
 
 ```bash
-# TODO: evaluate on 7-Scenes
-bash scripts/evaluate_7scenes_locssl.sh
-
-# TODO: evaluate on RIO10
-bash scripts/evaluate_rio10_locssl.sh
+python -m locssl.engine.evaluate \
+  --config configs/finetune/rio10.yaml \
+  --checkpoint runs/finetune_rio10/checkpoint_best.pth \
+  --output runs/finetune_rio10/eval.json
 ```
 
-Reported metrics: median translation / rotation error per scene and overall average, following the protocols used in prior 7-Scenes and RIO10 benchmarks.
+Reported metrics: median translation error (m), median rotation error
+(degrees) and, for RIO10, dense correspondence reprojection consistency
+(DCRE). Exact commands that reproduce every table in the manuscript are
+documented in [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
 
-## Pretrained Models
+## Pretrained models
 
-We will release the following checkpoints together with the camera-ready code:
+| Model                        | Backbone   | Pretraining data            | Link |
+|------------------------------|-----------|------------------------------|------|
+| `locssl_vits16_pretrain`     | ViT-S/16  | Union of unlabeled scene imgs | (HF Hub, available at v1.0.0) |
+| `locssl_rio10_finetune`      | ViT-S/16  | RIO10 (limited labels)       | (HF Hub, available at v1.0.0) |
+| `locssl_7scenes_finetune`    | ViT-S/16  | 7-Scenes (limited labels)    | (HF Hub, available at v1.0.0) |
+| `locssl_robotcar_finetune`   | ViT-S/16  | Oxford RobotCar (limited labels) | (HF Hub, available at v1.0.0) |
 
-- LocSSL pretrained encoder (single unified backbone).
-- Per-scene Feature Gaussian + scene-specific detector for 7-Scenes (7 scenes) and RIO10 (10 scenes).
+A full model card is provided in [`docs/MODEL_ZOO.md`](docs/MODEL_ZOO.md).
 
-Hosting plan (TODO):
+## Algorithm ↔ code mapping
 
-- Encoder + per-scene checkpoints on **Hugging Face Hub**.
-- Mirror snapshot with DOI on **Zenodo**.
+Every equation in the manuscript is mapped to a specific function/class in
+this repository in [`docs/ALGORITHM.md`](docs/ALGORITHM.md), so reviewers and
+re-implementers can audit the implementation against the paper.
+
+## Reproducing the manuscript
+
+End-to-end commands that reproduce every reported number, plus the actual
+values we obtained from this codebase, are in
+[`docs/REPRODUCE.md`](docs/REPRODUCE.md).
+
+## Tests
+
+```bash
+pytest -q
+```
+
+Unit tests cover the EMA momentum schedule, masking statistics, KoLeo
+gradient sign, loss reduction on synthetic batches, and pose-head shape
+invariants.
 
 ## Citation
 
-If you find LocSSL useful for your research, please cite:
+If you find LocSSL useful for your research, please cite our article in
+**The Visual Computer**:
 
 ```bibtex
-@article{xiao2025locssl,
+@article{xiao2026locssl,
   title   = {LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization},
-  author  = {Xiao, Zhendong and Wen, Ziling and Yin, Jun and Wei, Wu},
-  journal = {The Visual Computer (under review)},
-  year    = {2025}
+  author  = {Xiao, Zhendong and Yin, Jun and Wen, Ziling and Wei, Wu},
+  journal = {The Visual Computer},
+  year    = {2026},
+  publisher = {Springer}
 }
 ```
 
+A machine-readable citation is also available in [`CITATION.cff`](CITATION.cff)
+(GitHub will offer a "Cite this repository" button automatically).
+
+## Code & data availability
+
+- **Source code**: <https://github.com/auXiao2022/LocSSL>
+- **Pretrained checkpoints**: Hugging Face Hub (linked from `MODEL_ZOO.md` at
+  the v1.0.0 release).
+- **Archived snapshot with DOI**: Zenodo (DOI link will be added to this
+  README and to the manuscript at v1.0.0 release).
+
+## License
+
+This project is released under the [MIT License](LICENSE). Datasets are not
+redistributed; please obtain them from the original providers and respect
+their respective licenses.
+
+## Acknowledgements
+
+We thank the authors of [DINOv2](https://github.com/facebookresearch/dinov2),
+[iBOT](https://github.com/bytedance/ibot), [MAE](https://github.com/facebookresearch/mae),
+[timm](https://github.com/huggingface/pytorch-image-models),
+the [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/)
+dataset, the [RIO10](https://waldjohannau.github.io/RIO10/) benchmark, and
+the [Oxford RobotCar](https://robotcar-dataset.robots.ox.ac.uk/) dataset for
+making their work available.

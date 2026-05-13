@@ -1,0 +1,40 @@
+# Reference conda environment for LocSSL on NVIDIA RTX 5090 (sm_120, CUDA 12.8).
+# This file pins the toolchain that we used to reproduce the manuscript results.
+# For other hardware (e.g. A100 / 4090 with CUDA 12.1), install the matching
+# torch / torchvision wheels from https://download.pytorch.org/ and keep the
+# remaining dependencies as listed.
+
+name: locssl
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      # PyTorch with CUDA 12.8 wheels (Blackwell / sm_120 support).
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.7.0
+      - torchvision==0.22.0
+      # Core scientific / vision stack.
+      - numpy>=1.26,<3.0
+      - Pillow>=10.0
+      - PyYAML>=6.0
+      - tqdm>=4.66
+      - scipy>=1.11
+      - scikit-learn>=1.3
+      - matplotlib>=3.8
+      - opencv-python>=4.8
+      # Modeling.
+      - timm>=1.0.11
+      - einops>=0.7
+      # Logging / hub / packaging.
+      - tensorboard>=2.15
+      - huggingface-hub>=0.24
+      - safetensors>=0.4
+      # Dev tools.
+      - pytest>=7.4
+      - pytest-cov>=4.1
+      - ruff>=0.5
+      - black>=24.3
