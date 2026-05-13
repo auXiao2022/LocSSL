@@ -3,18 +3,17 @@
 ## Release status
 
 The initial LocSSL code release (v1.0.0) **does not bundle pretrained or
-fine-tuned LocSSL checkpoints.** The full training pipeline is documented in
-[`docs/REPRODUCE.md`](REPRODUCE.md) and can be run end-to-end on a single
-24 GB GPU in roughly one day. Official LocSSL checkpoints — both the
-pretrained ViT-S/16 encoder and the per-benchmark fine-tuned models — will
-be added to this document when the independent validation run is completed.
+fine-tuned LocSSL checkpoints.** The full training pipeline can be run
+end-to-end on a single 24 GB GPU in roughly one day. Official LocSSL
+checkpoints — both the pretrained ViT-S/16 encoder and the per-benchmark
+fine-tuned models — are not included in this release.
 
 | Artifact                           | Description                                    | Status    |
 |------------------------------------|------------------------------------------------|-----------|
-| `locssl_vits16_pretrain.pth`       | ViT-S/16 encoder + projection + KoLeo heads    | Pending   |
-| `locssl_rio10_finetune.pth`        | ViT-S/16 encoder + pose head, RIO10            | Pending   |
-| `locssl_7scenes_finetune.pth`      | ViT-S/16 encoder + pose head, 7-Scenes         | Pending   |
-| `locssl_robotcar_finetune.pth`     | ViT-S/16 encoder + pose head, Oxford RobotCar  | Pending   |
+| `locssl_vits16_pretrain.pth`       | ViT-S/16 encoder + projection + KoLeo heads    | Not included |
+| `locssl_rio10_finetune.pth`        | ViT-S/16 encoder + pose head, RIO10            | Not included |
+| `locssl_7scenes_finetune.pth`      | ViT-S/16 encoder + pose head, 7-Scenes         | Not included |
+| `locssl_robotcar_finetune.pth`     | ViT-S/16 encoder + pose head, Oxford RobotCar  | Not included |
 
 In the meantime, the pretraining pipeline only needs a generic ViT-S/16
 warm-start (see below). Users who do not want to re-run the full LocSSL
@@ -82,14 +81,14 @@ head.load_state_dict(state["pose_head"])
 ```
 
 A minimal evaluation-only wrapper is available via
-`locssl.engine.evaluate`; see `docs/REPRODUCE.md` §3.5.
+`locssl.engine.evaluate`.
 
 ---
 
 ## Checksums and reproducibility
 
-When the official LocSSL checkpoints are released, each entry in the table
-above will be accompanied by:
+If LocSSL checkpoints are made available in the future, each entry in the table
+above would be accompanied by:
 
 - the exact `git` commit used to produce it,
 - the SHA256 of the `.pth` file,

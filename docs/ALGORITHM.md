@@ -5,9 +5,6 @@ Computer*) to a specific function or class in this repository. Reviewers
 and re-implementers can use it to audit the implementation against the
 paper.
 
-> Section / equation references follow the manuscript source in
-> [`paper/sn-article.tex`](../paper/sn-article.tex). Code citations point
-> at the public Python package under [`locssl/`](../locssl).
 
 ## Notation
 

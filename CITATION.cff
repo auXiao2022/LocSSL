@@ -12,16 +12,12 @@ abstract: >-
 authors:
   - family-names: Xiao
     given-names: Zhendong
-    affiliation: South China University of Technology
   - family-names: Yin
     given-names: Jun
-    affiliation: South China University of Technology
   - family-names: Wen
     given-names: Ziling
-    affiliation: South China University of Technology
   - family-names: Wei
     given-names: Wu
-    affiliation: South China University of Technology
 keywords:
   - camera relocalization
   - self-supervised pretraining

@@ -7,7 +7,7 @@
 [![PyTorch 2.7](https://img.shields.io/badge/PyTorch-2.7-ee4c2c.svg)](https://pytorch.org/)
 [![CI](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml/badge.svg)](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml)
 [![Paper: The Visual Computer](https://img.shields.io/badge/Paper-The%20Visual%20Computer-2c5cba.svg)](#citation)
-<!-- DOI badge will be added at v1.0.0 release. -->
+
 
 LocSSL is a label-efficient self-supervised pretraining framework for 6-DoF
 camera relocalization. From unlabeled scene images, LocSSL learns a
@@ -142,15 +142,13 @@ python -m locssl.engine.evaluate \
 Reported metrics: median translation error (m), median rotation error
 (degrees) and, for RIO10, dense correspondence reprojection consistency
 (DCRE). Exact commands that reproduce every table in the manuscript are
-documented in [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
+documented in `docs/REPRODUCE.md` (to be added after validation runs).
 
 ## Pretrained models
 
 The initial code release does **not** bundle LocSSL-pretrained checkpoints.
 The full training pipeline runs end-to-end in roughly one day on a single
-24 GB GPU, and official checkpoints will be added after the independent
-validation run completes (see
-[`docs/MODEL_ZOO.md`](docs/MODEL_ZOO.md) for the roadmap).
+24 GB GPU. See [`docs/MODEL_ZOO.md`](docs/MODEL_ZOO.md) for details.
 
 For the SSL pretraining stage, `scripts/download_pretrained_init.py` fetches
 the DINO v1 ViT-S/16 weights (83 MB) from the Facebook public CDN as a
@@ -206,10 +204,6 @@ A machine-readable citation is also available in [`CITATION.cff`](CITATION.cff)
 ## Code & data availability
 
 - **Source code**: <https://github.com/auXiao2022/LocSSL>
-- **Pretrained checkpoints**: Hugging Face Hub (linked from `MODEL_ZOO.md` at
-  the v1.0.0 release).
-- **Archived snapshot with DOI**: Zenodo (DOI link will be added to this
-  README and to the manuscript at v1.0.0 release).
 
 ## License
 
