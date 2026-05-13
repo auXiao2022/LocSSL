@@ -1,0 +1,28 @@
+# Pose-regression fine-tuning on Microsoft 7-Scenes.
+
+dataset: 7scenes
+data_root: datasets/7scenes
+scenes:
+  - chess
+  - fire
+  - heads
+  - office
+  - pumpkin
+  - redkitchen
+  - stairs
+
+image_size: 256
+backbone: vit_small_patch16_224
+shallow_layer: 4
+hidden_dim: 1024
+
+epochs: 200
+warmup_epochs: 5
+batch_size: 64
+base_lr: 5.0e-5
+min_lr: 1.0e-7
+weight_decay: 0.05
+rotation_weight: 1.0
+
+label_fraction: 1.0
+label_seed: 0

@@ -1,0 +1,36 @@
+# LocSSL pretraining (ViT-S/16) configuration.
+# Hyperparameters match Section 'Experimental Setup' of the manuscript.
+
+image_size: 256
+backbone: vit_small_patch16_224
+pretrained: true            # Initialize from ImageNet-1K weights (manuscript).
+shallow_layer: 4            # Layer index for shallow features (1..depth).
+
+epochs: 100
+warmup_epochs: 10
+batch_size: 128
+base_lr: 1.0e-4
+min_lr: 1.0e-6
+weight_decay: 0.04
+
+base_ema: 0.996
+final_ema: 0.999
+
+global_mask_ratio: 0.75
+local_mask_ratio: 0.25
+
+# Loss weights (Eq. L_g, L_loc, joint).
+alpha_g: 1.0
+beta_g: 1.0
+alpha_l: 1.0
+beta_l: 1.0
+koleo_weight: 0.1
+koleo_proj_dim: 256
+
+# Unlabeled image roots (relative to --data-root). The default uses the
+# union of training images across the three benchmarks. Override per
+# experiment if desired.
+rgb_roots:
+  - 7scenes/__pretrain_corpus__
+  - rio10/__pretrain_corpus__
+  - robotcar/__pretrain_corpus__
