@@ -5,6 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch 2.7](https://img.shields.io/badge/PyTorch-2.7-ee4c2c.svg)](https://pytorch.org/)
+[![CI](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml/badge.svg)](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml)
 [![Paper: The Visual Computer](https://img.shields.io/badge/Paper-The%20Visual%20Computer-2c5cba.svg)](#citation)
 <!-- DOI badge will be added at v1.0.0 release. -->
 
@@ -53,10 +54,11 @@ locssl/                 # installable Python package
 configs/
 ├── pretrain/           # SSL pretraining configs
 └── finetune/           # per-dataset fine-tuning configs
-scripts/                # dataset preparation + training launchers
-docs/                   # INSTALL, DATA, REPRODUCE, MODEL_ZOO, ALGORITHM, assets/
+scripts/                # dataset preparation + init-weight downloader
+docs/                   # INSTALL, DATA, REPRODUCE, MODEL_ZOO, ALGORITHM, PAPER_TO_CODE, assets/
 tests/                  # unit tests for masking / EMA / losses / pose head
 paper/                  # manuscript source (LaTeX) for transparency
+.github/workflows/      # CI: pytest + ruff on every push
 ```
 
 ## Installation
@@ -144,20 +146,28 @@ documented in [`docs/REPRODUCE.md`](docs/REPRODUCE.md).
 
 ## Pretrained models
 
-| Model                        | Backbone   | Pretraining data            | Link |
-|------------------------------|-----------|------------------------------|------|
-| `locssl_vits16_pretrain`     | ViT-S/16  | Union of unlabeled scene imgs | (HF Hub, available at v1.0.0) |
-| `locssl_rio10_finetune`      | ViT-S/16  | RIO10 (limited labels)       | (HF Hub, available at v1.0.0) |
-| `locssl_7scenes_finetune`    | ViT-S/16  | 7-Scenes (limited labels)    | (HF Hub, available at v1.0.0) |
-| `locssl_robotcar_finetune`   | ViT-S/16  | Oxford RobotCar (limited labels) | (HF Hub, available at v1.0.0) |
+The initial code release does **not** bundle LocSSL-pretrained checkpoints.
+The full training pipeline runs end-to-end in roughly one day on a single
+24 GB GPU, and official checkpoints will be added after the independent
+validation run completes (see
+[`docs/MODEL_ZOO.md`](docs/MODEL_ZOO.md) for the roadmap).
 
-A full model card is provided in [`docs/MODEL_ZOO.md`](docs/MODEL_ZOO.md).
+For the SSL pretraining stage, `scripts/download_pretrained_init.py` fetches
+the DINO v1 ViT-S/16 weights (83 MB) from the Facebook public CDN as a
+standard encoder warm-start:
+
+```bash
+python scripts/download_pretrained_init.py --source dino_v1 --verify
+```
 
 ## Algorithm ↔ code mapping
 
-Every equation in the manuscript is mapped to a specific function/class in
-this repository in [`docs/ALGORITHM.md`](docs/ALGORITHM.md), so reviewers and
-re-implementers can audit the implementation against the paper.
+Every equation and algorithm step in the manuscript is mapped to a specific
+function/class in this repository in
+[`docs/PAPER_TO_CODE.md`](docs/PAPER_TO_CODE.md), so reviewers and
+re-implementers can audit the implementation against the paper. A higher
+level narrative of the algorithm, including the pseudocode, is in
+[`docs/ALGORITHM.md`](docs/ALGORITHM.md).
 
 ## Reproducing the manuscript
 

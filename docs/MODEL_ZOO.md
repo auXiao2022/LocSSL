@@ -1,44 +1,111 @@
 # Model Zoo
 
-All LocSSL checkpoints are published on the Hugging Face Hub and mirrored on
-Zenodo with a permanent DOI for v1.0.0.
+## Release status
 
-| Model                          | Backbone   | Stage              | File                          | Link            |
-|--------------------------------|-----------|--------------------|--------------------------------|-----------------|
-| `locssl_vits16_pretrain.pth`   | ViT-S/16  | SSL pretraining    | encoder + projection heads     | (HF Hub TBA)    |
-| `locssl_rio10_finetune.pth`    | ViT-S/16  | Fine-tuned, RIO10  | encoder + pose head            | (HF Hub TBA)    |
-| `locssl_7scenes_finetune.pth`  | ViT-S/16  | Fine-tuned, 7-Scenes | encoder + pose head          | (HF Hub TBA)    |
-| `locssl_robotcar_finetune.pth` | ViT-S/16  | Fine-tuned, RobotCar | encoder + pose head          | (HF Hub TBA)    |
+The initial LocSSL code release (v1.0.0) **does not bundle pretrained or
+fine-tuned LocSSL checkpoints.** The full training pipeline is documented in
+[`docs/REPRODUCE.md`](REPRODUCE.md) and can be run end-to-end on a single
+24 GB GPU in roughly one day. Official LocSSL checkpoints — both the
+pretrained ViT-S/16 encoder and the per-benchmark fine-tuned models — will
+be added to this document when the independent validation run is completed.
 
-> Hugging Face Hub model identifiers will be filled in when the
-> corresponding repository is published. Each checkpoint is accompanied by
-> a model card describing intended use, training data, training compute,
-> and evaluation results.
+| Artifact                           | Description                                    | Status    |
+|------------------------------------|------------------------------------------------|-----------|
+| `locssl_vits16_pretrain.pth`       | ViT-S/16 encoder + projection + KoLeo heads    | Pending   |
+| `locssl_rio10_finetune.pth`        | ViT-S/16 encoder + pose head, RIO10            | Pending   |
+| `locssl_7scenes_finetune.pth`      | ViT-S/16 encoder + pose head, 7-Scenes         | Pending   |
+| `locssl_robotcar_finetune.pth`     | ViT-S/16 encoder + pose head, Oxford RobotCar  | Pending   |
 
-## Loading a checkpoint
+In the meantime, the pretraining pipeline only needs a generic ViT-S/16
+warm-start (see below). Users who do not want to re-run the full LocSSL
+pretraining can still exercise the fine-tuning and evaluation paths on
+their own hardware.
+
+---
+
+## Encoder initialization weights (downloadable)
+
+LocSSL pretraining starts from a publicly available ViT-S checkpoint. The
+helper `scripts/download_pretrained_init.py` fetches these from the
+Facebook public CDN (reliably reachable from mainland China).
+
+| Source          | Filename                            | Backbone          | SHA256 (first 12)   | Size   | Notes                                                          |
+|-----------------|-------------------------------------|-------------------|----------------------|--------|----------------------------------------------------------------|
+| DINO v1         | `checkpoints/init/dino_vits16.pth`  | ViT-S/16 (patch 16)| `1566d50496f2`       | 83 MB  | Recommended default — matches our backbone exactly.             |
+| DINOv2          | `checkpoints/init/dinov2_vits14.pth`| ViT-S/14 (patch 14)| `b938bf1bc15c`       | 85 MB  | Included for reference; patch 14 so not directly loadable into `vit_small_patch16_224`. |
+
+Download with:
+
+```bash
+python scripts/download_pretrained_init.py --source dino_v1 dinov2 --verify
+```
+
+The `--verify` flag recomputes SHA256 on any file already on disk and
+refuses to re-download if the hash matches the expected value.
+
+> **Provenance:** These files are produced by Facebook AI / Meta AI and
+> distributed from `dl.fbaipublicfiles.com` under their respective
+> licenses. We redistribute **nothing** here — the script only downloads
+> from the original URLs. They are exclusively used to **initialize** the
+> LocSSL student encoder before SSL pretraining; they are not
+> LocSSL-pretrained weights and must not be described as such.
+
+---
+
+## Loading a LocSSL checkpoint (when available)
+
+Each LocSSL checkpoint produced by `locssl.engine.pretrain` or
+`locssl.engine.finetune` is a plain PyTorch `dict`:
 
 ```python
 import torch
-from locssl.models.vit import ViTStudent
-from locssl.models.pose_head import PoseHead
 
 state = torch.load("locssl_rio10_finetune.pth", map_location="cpu")
-encoder = ViTStudent.from_state(state["encoder"])
-pose_head = PoseHead.from_state(state["pose_head"])
+# state keys: "epoch", "config", "encoder", "pose_head", and the training metadata.
 ```
 
-The exact loading API is defined in `locssl/models/__init__.py` and is
-covered by `tests/test_serialization.py`.
+You can load into LocSSL's modules as follows:
 
-## Hashes
+```python
+from locssl.models import PoseHead, ViTConfig, ViTStudent
 
-Each released checkpoint has a `sha256` checksum recorded in
-`docs/checksums.txt` so that the file can be verified after download.
+encoder = ViTStudent(ViTConfig(
+    model_name=state["config"]["backbone"],
+    img_size=state["config"]["image_size"],
+    pretrained=False,
+    shallow_layer=state["config"]["shallow_layer"],
+))
+encoder.load_state_dict(state["encoder"], strict=False)
+
+head = PoseHead(in_dim=encoder.deep_dim, hidden_dim=state["config"]["hidden_dim"])
+head.load_state_dict(state["pose_head"])
+```
+
+A minimal evaluation-only wrapper is available via
+`locssl.engine.evaluate`; see `docs/REPRODUCE.md` §3.5.
+
+---
+
+## Checksums and reproducibility
+
+When the official LocSSL checkpoints are released, each entry in the table
+above will be accompanied by:
+
+- the exact `git` commit used to produce it,
+- the SHA256 of the `.pth` file,
+- a JSON model card with training data, compute, and evaluation numbers,
+- a link to the reproducible run log (`log.txt` and `eval.json`).
+
+---
 
 ## License
 
-Pretrained checkpoints are released under the same MIT License as the source
-code. Note that fine-tuned checkpoints embed information about the
-respective training datasets; downstream redistribution should respect
-the corresponding dataset licenses (Microsoft Research, RIO10, Oxford
-RobotCar).
+- **LocSSL checkpoints** (once released): MIT, same as the source code.
+- **Encoder-initialization weights** downloaded by the helper script:
+  governed by the original Facebook/Meta licenses (DINO v1: Apache 2.0;
+  DINOv2: Apache 2.0 as of 2023). This repository does not redistribute
+  these files.
+- **Dataset license implications:** fine-tuned checkpoints embed
+  information about the training data. Downstream redistribution of
+  fine-tuned LocSSL checkpoints must respect Microsoft Research (7-Scenes),
+  RIO10 research-only, and CC BY-NC-SA 4.0 (Oxford RobotCar) terms.
