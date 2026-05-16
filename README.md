@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch 2.7](https://img.shields.io/badge/PyTorch-2.7-ee4c2c.svg)](https://pytorch.org/)
 [![CI](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml/badge.svg)](https://github.com/auXiao2022/LocSSL/actions/workflows/ci.yml)
-[![Paper: The Visual Computer](https://img.shields.io/badge/Paper-The%20Visual%20Computer-2c5cba.svg)](#citation)
+
 
 
 LocSSL is a label-efficient self-supervised pretraining framework for 6-DoF
@@ -183,20 +183,8 @@ Unit tests cover the EMA momentum schedule, masking statistics, KoLeo
 gradient sign, loss reduction on synthetic batches, and pose-head shape
 invariants.
 
-## Citation
 
-If you find LocSSL useful for your research, please cite our article in
-**The Visual Computer**:
 
-```bibtex
-@article{xiao2026locssl,
-  title   = {LocSSL: Dual-Path Self-Supervised Pretraining for Label-Efficient Camera Relocalization},
-  author  = {Xiao, Zhendong and Yin, Jun and Wen, Ziling and Wei, Wu},
-  journal = {The Visual Computer},
-  year    = {2026},
-  publisher = {Springer}
-}
-```
 
 A machine-readable citation is also available in [`CITATION.cff`](CITATION.cff)
 (GitHub will offer a "Cite this repository" button automatically).
